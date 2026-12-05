@@ -1,6 +1,11 @@
 //! The serial test console: a motor list, the live bus counters, a speed plot and a CSV log. It
 //! speaks the firmware's text protocol and knows the motor catalogue through `can-bus-core`.
 
+// Release builds are the ones packaged for Windows. Without this attribute the linker emits a
+// console-subsystem executable, so Explorer allocates a terminal window on every launch. Keeping
+// the console in debug builds leaves backtraces and stderr visible under `cargo run`.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod model;
 mod serial;
 mod theme;
