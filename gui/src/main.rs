@@ -16,8 +16,8 @@ use can_bus_core::{Bus, BusMask};
 use eframe::egui::{self, RichText};
 use egui_plot::{Legend, Line, LineStyle, Plot};
 use model::{
-    BusSnapshot, CsvLog, History, MotorEntry, Profile, Sample, allowed_models, allowed_modes,
-    bytes_hex, endian_label, field_kind_label, field_type_label, quantity_label,
+    BusSnapshot, CsvLog, HISTORY_SECONDS, History, MotorEntry, Profile, Sample, allowed_models,
+    allowed_modes, bytes_hex, endian_label, field_kind_label, field_type_label, quantity_label,
 };
 use serial::{LinkEvent, SerialLink, board_port, list_ports};
 use std::collections::VecDeque;
@@ -824,11 +824,24 @@ impl GuiApp {
                     .color(palette.muted_text),
             );
             let state = self.state(bus);
+            // Fixed rolling window: it starts at 0 and slides only once the history fills,
+            // so the view never pans into the part that was already dropped.
+            let end = state
+                .history
+                .latest_time()
+                .map_or(HISTORY_SECONDS, |t| t.max(HISTORY_SECONDS));
+            let start = end - HISTORY_SECONDS;
             let height = ui.available_height().max(180.0);
             Plot::new(("speed", bus.number()))
                 .legend(Legend::default())
                 .height(height)
+                .allow_drag([false, true])
+                .allow_zoom([false, true])
+                .allow_scroll([false, true])
+                .allow_axis_zoom_drag([false, true])
+                .allow_boxed_zoom(false)
                 .show(ui, |plot_ui| {
+                    plot_ui.set_plot_bounds_x(start..=end);
                     for (index, series) in state.history.motors.iter().enumerate() {
                         if series.len() < 2 {
                             continue;

@@ -353,6 +353,9 @@ impl Sample {
     }
 }
 
+/// Width of the speed plot's rolling window, in seconds.
+pub const HISTORY_SECONDS: f64 = 30.0;
+
 #[derive(Default)]
 pub struct History {
     pub motors: Vec<VecDeque<[f64; 2]>>,
@@ -373,7 +376,10 @@ impl History {
         for (index, motor) in sample.motors.iter().enumerate() {
             if let Some(series) = self.motors.get_mut(index) {
                 series.push_back([t, motor.actual as f64]);
-                while series.front().is_some_and(|point| point[0] < t - 30.0) {
+                while series
+                    .front()
+                    .is_some_and(|point| point[0] < t - HISTORY_SECONDS)
+                {
                     series.pop_front();
                 }
             }
@@ -383,9 +389,19 @@ impl History {
             .first()
             .map_or(0.0, |motor| motor.target as f64);
         self.target.push_back([t, target]);
-        while self.target.front().is_some_and(|point| point[0] < t - 30.0) {
+        while self
+            .target
+            .front()
+            .is_some_and(|point| point[0] < t - HISTORY_SECONDS)
+        {
             self.target.pop_front();
         }
+    }
+
+    /// Newest sample time in seconds, if any. The speed plot slides its fixed
+    /// window to follow it.
+    pub fn latest_time(&self) -> Option<f64> {
+        self.target.back().map(|point| point[0])
     }
 
     pub fn clear(&mut self) {
