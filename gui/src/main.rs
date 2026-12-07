@@ -171,6 +171,23 @@ impl GuiApp {
         }
     }
 
+    fn send_bus_mask(&mut self) {
+        if self.link.is_none() {
+            return;
+        }
+        for bus in Bus::ALL {
+            self.send(&format!(
+                "BUS {} {}",
+                bus.number(),
+                if self.enabled.contains(bus) {
+                    "ON"
+                } else {
+                    "OFF"
+                }
+            ));
+        }
+    }
+
     fn log(&mut self, text: impl Into<String>) {
         let elapsed = self.started_at.elapsed().as_secs_f32();
         self.logs
@@ -210,17 +227,7 @@ impl GuiApp {
                 // A previous session may have left the board running; STOP first, then replace
                 // the motor list and select the buses this window uses.
                 self.send("STOP");
-                for bus in Bus::ALL {
-                    self.send(&format!(
-                        "BUS {} {}",
-                        bus.number(),
-                        if self.enabled.contains(bus) {
-                            "ON"
-                        } else {
-                            "OFF"
-                        }
-                    ));
-                }
+                self.send_bus_mask();
                 self.apply_config(true);
             }
             Err(error) => {
@@ -595,6 +602,9 @@ impl GuiApp {
         match result {
             Ok(profile) => match profile.to_buses() {
                 Ok(loaded) => {
+                    if self.link.is_some() {
+                        self.send("STOP");
+                    }
                     for state in &mut self.buses {
                         state.motors.clear();
                         state.selected = None;
@@ -628,6 +638,7 @@ impl GuiApp {
                         enabled = BusMask::only(Bus::Can1);
                     }
                     self.enabled = enabled;
+                    self.send_bus_mask();
                     self.view_bus = self.enabled.iter().next().unwrap_or(Bus::Can1);
                     self.setup_bus = self.view_bus;
                     self.log(format!("loaded {} ({} motor(s))", path.display(), total));
