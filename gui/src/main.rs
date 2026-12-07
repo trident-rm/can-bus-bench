@@ -24,6 +24,11 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// The firmware stops a running bus after 3 s without a TARGET, so refresh the setpoints once a
+/// second. A bus whose telemetry has gone quiet is not refreshed, so the host cannot keep motors
+/// running blind.
+const HEARTBEAT_PERIOD: Duration = Duration::from_secs(1);
+
 #[derive(Clone)]
 struct CustomEditor {
     index: usize,
@@ -41,6 +46,7 @@ struct BusState {
     open_all: f32,
     running: bool,
     latest: Option<Sample>,
+    last_sample: Option<Instant>,
     history: History,
     config_dirty: bool,
     mismatch_warned: bool,
@@ -56,6 +62,7 @@ impl BusState {
             open_all: 0.0,
             running: false,
             latest: None,
+            last_sample: None,
             history: History::default(),
             config_dirty,
             mismatch_warned: false,
@@ -82,6 +89,7 @@ struct GuiApp {
     custom: Option<CustomEditor>,
     profile_name: String,
     started_at: Instant,
+    last_heartbeat: Instant,
 }
 
 impl GuiApp {
@@ -113,6 +121,7 @@ impl GuiApp {
             custom: None,
             profile_name: "default".into(),
             started_at: Instant::now(),
+            last_heartbeat: Instant::now(),
         };
         app.log("Add motors under Motors, apply once, then START.");
         if let Some(port) = board_port() {
@@ -271,6 +280,44 @@ impl GuiApp {
         }
         for line in lines {
             self.send_bus(bus, &line);
+        }
+    }
+
+    fn send_targets(&mut self, bus: Bus) {
+        let lines: Vec<String> = self
+            .state(bus)
+            .motors
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| format!("TARGET {index} {:.1}", entry.target))
+            .collect();
+        for line in lines {
+            self.send_bus(bus, &line);
+        }
+    }
+
+    fn heartbeat(&mut self) {
+        if self.last_heartbeat.elapsed() < HEARTBEAT_PERIOD {
+            return;
+        }
+        self.last_heartbeat = Instant::now();
+        if self.link.is_none() {
+            return;
+        }
+        let buses: Vec<Bus> = Bus::ALL
+            .iter()
+            .copied()
+            .filter(|bus| {
+                let state = self.state(*bus);
+                self.enabled.contains(*bus)
+                    && state.running
+                    && state
+                        .last_sample
+                        .is_some_and(|at| at.elapsed() < HEARTBEAT_PERIOD)
+            })
+            .collect();
+        for bus in buses {
+            self.send_targets(bus);
         }
     }
 
@@ -463,6 +510,7 @@ impl GuiApp {
         let key = bus.key();
         state.history.push(&sample);
         state.latest = Some(sample);
+        state.last_sample = Some(Instant::now());
         if mismatch {
             self.state_mut(bus).mismatch_warned = true;
             self.log(format!(
@@ -1395,6 +1443,7 @@ impl eframe::App for GuiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_serial();
+        self.heartbeat();
         self.motors_window(&ctx);
         self.custom_window(&ctx);
 
