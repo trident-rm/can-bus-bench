@@ -17,7 +17,8 @@ use eframe::egui::{self, RichText};
 use egui_plot::{Legend, Line, LineStyle, Plot};
 use model::{
     BusSnapshot, CsvLog, HISTORY_SECONDS, History, MotorEntry, Profile, Sample, allowed_models,
-    allowed_modes, bytes_hex, endian_label, field_kind_label, field_type_label, quantity_label,
+    allowed_modes, bytes_hex, endian_label, field_kind_label, field_type_label, next_id,
+    quantity_label,
 };
 use serial::{LinkEvent, SerialLink, board_port, list_ports};
 use std::collections::VecDeque;
@@ -1144,21 +1145,36 @@ impl GuiApp {
             }
         });
         if add {
-            let state = self.state_mut(bus);
-            let id = next_id(&state.motors);
             let model = allowed_models(bus).next().unwrap_or(Model::Gm6020);
-            state.motors.push(MotorEntry::new(model, id));
-            state.selected = Some(state.motors.len() - 1);
-            state.config_dirty = true;
-        }
-        if duplicate && let Some(index) = self.state(bus).selected {
-            let state = self.state_mut(bus);
-            if let Some(entry) = state.motors.get(index).cloned() {
-                let mut copy = entry;
-                copy.can_id = next_id(&state.motors);
-                state.motors.push(copy);
+            if let Some(id) = next_id(&self.state(bus).motors, model, model.info().modes[0]) {
+                let state = self.state_mut(bus);
+                state.motors.push(MotorEntry::new(model, id));
                 state.selected = Some(state.motors.len() - 1);
                 state.config_dirty = true;
+            } else {
+                self.log(format!(
+                    "{}: no free CAN ID for {}",
+                    bus.key(),
+                    model.info().key
+                ));
+            }
+        }
+        if duplicate && let Some(index) = self.state(bus).selected {
+            let entry = self.state(bus).motors.get(index).cloned();
+            if let Some(mut copy) = entry {
+                if let Some(id) = next_id(&self.state(bus).motors, copy.model, copy.mode) {
+                    copy.can_id = id;
+                    let state = self.state_mut(bus);
+                    state.motors.push(copy);
+                    state.selected = Some(state.motors.len() - 1);
+                    state.config_dirty = true;
+                } else {
+                    self.log(format!(
+                        "{}: no free CAN ID for {}",
+                        bus.key(),
+                        copy.model.info().key
+                    ));
+                }
             }
         }
         if remove_selected && let Some(index) = self.state(bus).selected {
@@ -1574,15 +1590,6 @@ fn preferred_port(ports: &[String]) -> String {
         .or_else(|| ports.first())
         .cloned()
         .unwrap_or_default()
-}
-
-fn next_id(entries: &[MotorEntry]) -> u16 {
-    for candidate in 1..=32 {
-        if entries.iter().all(|entry| entry.can_id != candidate) {
-            return candidate;
-        }
-    }
-    1
 }
 
 fn safe_name(name: &str) -> String {

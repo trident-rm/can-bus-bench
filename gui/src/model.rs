@@ -192,6 +192,25 @@ pub fn allowed_modes(model: Model, bus: Bus) -> &'static [ControlMode] {
     model.modes_for(bus.kind())
 }
 
+/// The first free CAN ID that the model and mode accept, or `None` when the range is full. A
+/// custom motor's descriptor is validated separately, so any free 11-bit ID is offered.
+pub fn next_id(entries: &[MotorEntry], model: Model, mode: ControlMode) -> Option<u16> {
+    for candidate in 1..=0x7FF {
+        if entries.iter().any(|entry| entry.can_id == candidate) {
+            continue;
+        }
+        if model == Model::Custom {
+            return Some(candidate);
+        }
+        let mut entry = MotorEntry::new(model, candidate);
+        entry.set_mode(mode);
+        if entry.config().validate().is_ok() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 pub fn validate_entries(bus: Bus, entries: &[MotorEntry]) -> Result<(), String> {
     if entries.len() > bus.slots() {
         return Err(format!(
@@ -894,6 +913,31 @@ mod tests {
         assert_eq!(can1.motors[1].custom.command_id, 0x210);
         assert!(!can1.closed_loop);
         assert_eq!(profile.version, 2);
+    }
+
+    #[test]
+    fn next_id_stays_inside_the_model_range() {
+        let gm: Vec<MotorEntry> = (1..=7)
+            .map(|can_id| MotorEntry::new(Model::Gm6020, can_id))
+            .collect();
+        assert_eq!(next_id(&gm, Model::Gm6020, ControlMode::Current), None);
+        assert_eq!(next_id(&gm, Model::DjiM3508, ControlMode::Current), Some(8));
+    }
+
+    #[test]
+    fn next_id_skips_used_ids_and_accepts_custom() {
+        let entries = vec![
+            MotorEntry::new(Model::Gm6020, 1),
+            MotorEntry::new(Model::Gm6020, 3),
+        ];
+        assert_eq!(
+            next_id(&entries, Model::Gm6020, ControlMode::Current),
+            Some(2)
+        );
+        assert_eq!(
+            next_id(&[], Model::Custom, Model::Custom.info().modes[0]),
+            Some(1)
+        );
     }
 
     #[test]
