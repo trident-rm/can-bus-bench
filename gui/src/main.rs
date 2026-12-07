@@ -1177,6 +1177,7 @@ impl GuiApp {
         let mut select = None;
         let mut open_custom = None;
         let mut changed = false;
+        let mut targets = Vec::new();
         {
             let state = &mut self.buses[bus.index()];
             egui::ScrollArea::vertical()
@@ -1242,11 +1243,14 @@ impl GuiApp {
                                     entry.set_mode(mode);
                                     changed = true;
                                 }
-                                ui.add(
+                                let target = ui.add(
                                     egui::DragValue::new(&mut entry.target)
                                         .speed(1.0)
                                         .range(-2000.0..=2000.0),
                                 );
+                                if target.changed() {
+                                    targets.push((index, entry.target));
+                                }
                                 ui.add(
                                     egui::DragValue::new(&mut entry.open)
                                         .speed(0.01)
@@ -1266,6 +1270,12 @@ impl GuiApp {
                             }
                         });
                 });
+        }
+        if self.link.is_some() && self.enabled.contains(bus) {
+            // Target is a runtime command; send edits without re-applying the motor list.
+            for (index, value) in targets {
+                self.send_bus(bus, &format!("TARGET {index} {value:.1}"));
+            }
         }
         {
             let state = self.state_mut(bus);
