@@ -49,6 +49,7 @@ struct BusState {
     last_sample: Option<Instant>,
     history: History,
     config_dirty: bool,
+    pending_config: Option<usize>,
     mismatch_warned: bool,
 }
 
@@ -65,6 +66,7 @@ impl BusState {
             last_sample: None,
             history: History::default(),
             config_dirty,
+            pending_config: None,
             mismatch_warned: false,
         }
     }
@@ -201,6 +203,7 @@ impl GuiApp {
                 self.log(format!("opened {}", self.port));
                 for state in &mut self.buses {
                     state.mismatch_warned = false;
+                    state.pending_config = None;
                 }
                 self.send("CAPS");
                 self.send("STATUS");
@@ -234,6 +237,7 @@ impl GuiApp {
         self.link = None;
         for state in &mut self.buses {
             state.running = false;
+            state.pending_config = None;
         }
         self.status = "disconnected".into();
         self.csv = None;
@@ -366,7 +370,7 @@ impl GuiApp {
             }
             self.send_bus(bus, "CFG END");
             let state = self.state_mut(bus);
-            state.config_dirty = false;
+            state.pending_config = Some(count);
             state.mismatch_warned = false;
             self.send_runtime(bus);
             if !quiet {
@@ -389,7 +393,11 @@ impl GuiApp {
         }
         if buses.iter().any(|bus| self.state(*bus).config_dirty) {
             self.apply_config(true);
-            if buses.iter().any(|bus| self.state(*bus).config_dirty) {
+            let unconfirmed = buses.iter().any(|bus| {
+                let state = self.state(*bus);
+                state.config_dirty && state.pending_config.is_none()
+            });
+            if unconfirmed {
                 return;
             }
         }
@@ -456,6 +464,7 @@ impl GuiApp {
             self.link = None;
             for state in &mut self.buses {
                 state.running = false;
+                state.pending_config = None;
             }
             self.status = "disconnected".into();
             self.csv = None;
@@ -485,9 +494,30 @@ impl GuiApp {
             }
         }
         if let Some(rest) = line.strip_prefix("$R,cfg,") {
-            let mut fields = rest.split(',');
-            let bus = fields.next().and_then(Bus::from_token).unwrap_or(Bus::Can1);
-            self.state_mut(bus).config_dirty = false;
+            if self.protocol_version < 2 {
+                let state = self.state_mut(Bus::Can1);
+                state.pending_config = None;
+                state.config_dirty = false;
+            } else {
+                let mut fields = rest.split(',');
+                let bus = fields.next().and_then(Bus::from_token).unwrap_or(Bus::Can1);
+                let _version = fields.next();
+                // CFG CLEAR replies with bus and version only; CFG END appends the slot count.
+                if let Some(count) = fields.next().and_then(|text| text.parse::<usize>().ok()) {
+                    let expected = self.state_mut(bus).pending_config.take();
+                    if let Some(expected) = expected {
+                        if count == expected {
+                            self.state_mut(bus).config_dirty = false;
+                        } else {
+                            self.state_mut(bus).config_dirty = true;
+                            self.log(format!(
+                                "{}: firmware configured {count} of {expected} motor(s); apply again",
+                                bus.key()
+                            ));
+                        }
+                    }
+                }
+            }
         }
         self.log(line);
     }
@@ -572,6 +602,7 @@ impl GuiApp {
                         state.latest = None;
                         state.history.clear();
                         state.config_dirty = true;
+                        state.pending_config = None;
                     }
                     let mut enabled = BusMask::NONE;
                     let mut total = 0;
@@ -730,7 +761,7 @@ impl GuiApp {
                 zero |= ui.button("ZERO").clicked();
                 clear |= ui.button("Clear stats").clicked();
                 show_motors |= ui.button("Motors...").clicked();
-                if state.config_dirty {
+                if state.config_dirty && state.pending_config.is_none() {
                     ui.colored_label(palette.warning, "motor list changed; open Motors and Apply");
                 }
             });
@@ -1251,7 +1282,10 @@ impl GuiApp {
 
         ui.separator();
         let selected = self.state(bus).selected;
-        if selected.is_some() && self.state(bus).config_dirty {
+        if selected.is_some()
+            && self.state(bus).config_dirty
+            && self.state(bus).pending_config.is_none()
+        {
             ui.colored_label(palette.warning, "motor list changed; apply again");
         }
         if let Some(index) = selected {
