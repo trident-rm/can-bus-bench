@@ -16,9 +16,9 @@ use can_bus_core::{Bus, BusMask};
 use eframe::egui::{self, RichText};
 use egui_plot::{Legend, Line, LineStyle, Plot};
 use model::{
-    BusSnapshot, CsvLog, HISTORY_SECONDS, History, MotorEntry, Profile, Sample, allowed_models,
-    allowed_modes, bytes_hex, endian_label, field_kind_label, field_type_label, next_id,
-    quantity_label,
+    BusSnapshot, CsvLog, HISTORY_SECONDS, History, MotorEntry, MotorSample, Profile, Sample,
+    allowed_models, allowed_modes, bytes_hex, endian_label, field_kind_label, field_type_label,
+    next_id, quantity_label,
 };
 use serial::{LinkEvent, SerialLink, board_port, list_ports};
 use std::collections::VecDeque;
@@ -93,10 +93,14 @@ struct GuiApp {
     profile_name: String,
     started_at: Instant,
     last_heartbeat: Instant,
+    sim: bool,
+    sim_started: Instant,
+    sim_last: Instant,
+    sim_seq: u64,
 }
 
 impl GuiApp {
-    fn new(cc: &eframe::CreationContext<'_>, setup: bool) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, setup: bool, sim: bool) -> Self {
         theme::install(&cc.egui_ctx);
 
         let ports = list_ports();
@@ -125,7 +129,29 @@ impl GuiApp {
             profile_name: "default".into(),
             started_at: Instant::now(),
             last_heartbeat: Instant::now(),
+            sim,
+            sim_started: Instant::now(),
+            sim_last: Instant::now(),
+            sim_seq: 0,
         };
+        if sim {
+            let bus = Bus::Can1;
+            for (index, model) in [Model::Gm6020, Model::DjiM3508, Model::Gm6020]
+                .into_iter()
+                .enumerate()
+            {
+                app.buses[bus.index()]
+                    .motors
+                    .push(MotorEntry::new(model, index as u16 + 1));
+            }
+            let state = &mut app.buses[bus.index()];
+            let count = state.motors.len();
+            state.history.resize(count);
+            state.config_dirty = false;
+            app.status = "simulated".into();
+            app.log("simulation: 3 motors on CAN1");
+            return app;
+        }
         app.log("Add motors under Motors, apply once, then START.");
         if let Some(port) = board_port() {
             app.port = port.clone();
@@ -262,6 +288,9 @@ impl GuiApp {
     }
 
     fn send(&mut self, line: &str) {
+        if self.sim {
+            return;
+        }
         let result = self.link.as_ref().map(|link| link.send(line));
         match result {
             Some(Ok(())) => {}
@@ -444,6 +473,71 @@ impl GuiApp {
         }
     }
 
+    fn simulate(&mut self) {
+        if !self.sim || self.sim_last.elapsed() < Duration::from_millis(10) {
+            return;
+        }
+        self.sim_last = Instant::now();
+        self.sim_seq += 1;
+        let t = self.sim_started.elapsed().as_secs_f32();
+        let buses: Vec<Bus> = self.enabled.iter().collect();
+        for (bus_index, bus) in buses.into_iter().enumerate() {
+            let sample = self.sim_sample(bus, t, bus_index);
+            self.on_sample(sample);
+        }
+    }
+
+    fn sim_sample(&self, bus: Bus, t: f32, bus_index: usize) -> Sample {
+        let mut motors = Vec::new();
+        for (index, _) in self.state(bus).motors.iter().enumerate() {
+            let phase = index as f32 * 0.9 + bus_index as f32 * 0.3;
+            let sign = if index.is_multiple_of(2) { 1.0 } else { -0.7 };
+            let target = 260.0 * sign * (0.35 * t + phase).sin();
+            let actual = target + 18.0 * (2.1 * t + phase).sin();
+            motors.push(MotorSample {
+                target,
+                actual,
+                current: actual / 600.0,
+                torque: actual / 900.0,
+                temp: 34 + index as i16,
+                age: (t as u16) % 4,
+                loss: 0,
+                accuracy: 997,
+                mae: 1.4,
+                state: 1,
+            });
+        }
+        let count = motors.len();
+        Sample {
+            bus,
+            seq: self.sim_seq,
+            t_ms: (t * 1000.0) as u64,
+            config_version: 2,
+            count,
+            running: true,
+            load: 380 + bus_index as u16 * 40,
+            attempt: 520,
+            tx_ok: self.sim_seq as u32,
+            tx_fail: 0,
+            rx: count as u32 * 10,
+            budget: 64,
+            dt_max_us: 980,
+            work_max_us: 190,
+            overruns: 0,
+            total_loss: 1,
+            telemetry_drop: 0,
+            total_lost: 4,
+            total_expected: count as u64 * 1_000,
+            tec: 0,
+            rec: 0,
+            lec: 0,
+            bus_off: false,
+            error_passive: false,
+            error_warning: false,
+            motors,
+        }
+    }
+
     fn poll_serial(&mut self) {
         let mut events = Vec::new();
         if let Some(link) = &self.link {
@@ -532,7 +626,7 @@ impl GuiApp {
 
     fn on_sample(&mut self, sample: Sample) {
         let bus = sample.bus;
-        if self.csv.is_none() {
+        if self.csv.is_none() && !self.sim {
             self.open_csv();
         }
         let csv_error = self.csv.as_mut().and_then(|csv| csv.write(&sample).err());
@@ -886,7 +980,7 @@ impl GuiApp {
                 .spacing([18.0, 4.0])
                 .show(ui, |ui| {
                     for (index, (label, value)) in values.iter().enumerate() {
-                        ui.label(RichText::new(*label).size(11.0).color(palette.muted_text));
+                        ui.label(RichText::new(*label).size(13.0).color(palette.muted_text));
                         let color = if (*label == "Bus off" || *label == "Error passive")
                             && value.starts_with("YES")
                         {
@@ -894,7 +988,7 @@ impl GuiApp {
                         } else {
                             palette.primary_text
                         };
-                        ui.label(RichText::new(value).monospace().size(11.0).color(color));
+                        ui.label(RichText::new(value).monospace().size(13.0).color(color));
                         if (index + 1).is_multiple_of(columns) {
                             ui.end_row();
                         }
@@ -982,7 +1076,7 @@ impl GuiApp {
                     egui::Grid::new("motor_table")
                         .num_columns(11)
                         .striped(true)
-                        .spacing([5.0, 2.0])
+                        .spacing([4.0, 3.0])
                         .show(ui, |ui| {
                             for heading in [
                                 "Bus", "#", "Model", "Target", "Actual", "Error", "I", "C", "Age",
@@ -991,7 +1085,7 @@ impl GuiApp {
                                 ui.label(
                                     RichText::new(heading)
                                         .strong()
-                                        .size(10.0)
+                                        .size(12.0)
                                         .color(palette.primary_text),
                                 );
                             }
@@ -1005,7 +1099,7 @@ impl GuiApp {
                                     let text = |value: String| {
                                         RichText::new(value)
                                             .monospace()
-                                            .size(10.0)
+                                            .size(12.0)
                                             .color(palette.secondary_text)
                                     };
                                     ui.label(text(bus.key().to_string()));
@@ -1513,6 +1607,7 @@ impl GuiApp {
 impl eframe::App for GuiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.simulate();
         self.poll_serial();
         self.heartbeat();
         self.motors_window(&ctx);
@@ -1555,7 +1650,7 @@ impl eframe::App for GuiApp {
         let max_width = (ui.available_width() - 360.0).max(340.0);
         egui::Panel::right("live_motors")
             .resizable(true)
-            .default_size(480.0)
+            .default_size(540.0)
             .min_size(340.0)
             .max_size(max_width)
             .show(ui, |ui| self.table_ui(ui));
@@ -1718,6 +1813,7 @@ fn quantity_combo(ui: &mut egui::Ui, id: &str, value: &mut Quantity) {
 
 fn main() -> eframe::Result<()> {
     let setup = std::env::args().any(|arg| arg == "--setup");
+    let sim = std::env::args().any(|arg| arg == "--sim");
     // eframe installs its own logo at runtime when no icon is set, which would override the
     // bundle icon on macOS. Ship the packaging icon inside the binary so every launch path
     // (cargo run, bare binary, .app, .exe) shows the same artwork.
@@ -1734,6 +1830,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "CAN bus test platform",
         options,
-        Box::new(move |cc| Ok(Box::new(GuiApp::new(cc, setup)))),
+        Box::new(move |cc| Ok(Box::new(GuiApp::new(cc, setup, sim)))),
     )
 }
