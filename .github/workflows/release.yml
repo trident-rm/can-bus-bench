@@ -85,7 +85,7 @@ jobs:
         working-directory: ci/can-bus-test/firmware
         run: |
           mkdir -p dist
-          cp target/thumbv7em-none-eabihf/release/can-bus-test dist/
+          cp target/thumbv7em-none-eabihf/release/can-bus-test dist/can-bus-firmware.elf
           cp README.md dist/
           cp ../README.zh-CN.md dist/
       - uses: actions/upload-artifact@v4
@@ -109,7 +109,7 @@ jobs:
           files: |
             *.zip
             *.deb
-            can-bus-test
+            can-bus-firmware.elf
             README.md
             README.zh-CN.md
           fail_on_unmatched_files: false
