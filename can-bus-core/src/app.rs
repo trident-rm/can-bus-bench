@@ -19,6 +19,9 @@ pub const FEEDBACK_TIMEOUT_MS: u64 = 20;
 pub const COMMAND_TIMEOUT_MS: u64 = 3_000;
 pub const START_FRESH_MS: u64 = 200;
 pub const TARGET_SLEW_RPM_S: f32 = 2_000.0;
+/// How fast an absolute MIT position target may move, in output rad/s. A joint command is a step,
+/// so the slew keeps its first torque from saturating the motor.
+pub const POSITION_SLEW_RAD_S: f32 = 2.0;
 pub const ACCURACY_SETTLE_MS: u64 = 300;
 pub const IDLE_ZERO_PERIOD_US: u64 = 20_000;
 pub const BOOT_ZERO_MS: u64 = 500;
@@ -74,6 +77,9 @@ pub struct Slot {
     driver: Driver,
     pub pid: SpeedPid,
     pub target_rpm: f32,
+    /// Absolute MIT position target in output radians. `Some` replaces the speed ramp with a
+    /// position command; `None` keeps the normal speed semantics.
+    pub position_target_rad: Option<f32>,
     pub open_output: f32,
     /// The speed ramp's position, in output radians, for position, MIT and hybrid modes.
     pub ramp_rad: f32,
@@ -223,6 +229,7 @@ impl<const SLOTS: usize> App<SLOTS> {
             driver,
             pid,
             target_rpm: 0.0,
+            position_target_rad: None,
             open_output: 0.0,
             ramp_rad: 0.0,
             commanded_rpm: 0.0,
@@ -262,6 +269,7 @@ impl<const SLOTS: usize> App<SLOTS> {
     pub fn set_target(&mut self, index: usize, rpm: f32, now_us: u64) {
         if let Some(slot) = self.slot_mut(index) {
             let max = slot.config.model.info().max_rpm;
+            slot.position_target_rad = None;
             slot.target_rpm = if rpm.is_finite() {
                 rpm.clamp(-max, max)
             } else {
@@ -275,6 +283,44 @@ impl<const SLOTS: usize> App<SLOTS> {
         for index in 0..self.count {
             self.set_target(index, rpm, now_us);
         }
+    }
+
+    /// Drives a MIT-mode slot to an absolute output-shaft angle. The speed target is cleared and
+    /// the position slews at `POSITION_SLEW_RAD_S`. Returns false for any other mode.
+    pub fn set_position(&mut self, index: usize, position_rad: f32, now_us: u64) -> bool {
+        let Some(slot) = self.slot_mut(index) else {
+            return false;
+        };
+        if slot.config.output_kind != OutputKind::Mit || !position_rad.is_finite() {
+            return false;
+        }
+        slot.position_target_rad = Some(position_rad);
+        slot.target_rpm = 0.0;
+        slot.target_changed_us = now_us;
+        slot.pid.reset();
+        slot.commanded_rpm = 0.0;
+        true
+    }
+
+    /// Holds a MIT-mode slot at its current feedback position, so a start does not move the joint.
+    pub fn hold_position(&mut self, index: usize, now_us: u64) -> bool {
+        let Some(position_rad) = self
+            .slot(index)
+            .and_then(|slot| slot.feedback(now_us))
+            .map(|feedback| feedback.position_rad)
+            .filter(|position| position.is_finite())
+        else {
+            return false;
+        };
+        if let Some(slot) = self.slot_mut(index) {
+            slot.ramp_rad = position_rad;
+        }
+        self.set_position(index, position_rad, now_us)
+    }
+
+    /// The absolute MIT position target, when one is set.
+    pub fn position_target(&self, index: usize) -> Option<f32> {
+        self.slot(index).and_then(|slot| slot.position_target_rad)
     }
 
     pub fn set_open(&mut self, index: usize, value: f32) {
@@ -717,6 +763,21 @@ fn command_for(
             }
             _ => {}
         }
+    }
+    if kind == OutputKind::Mit
+        && let Some(position_rad) = slot.position_target_rad
+    {
+        let step = (position_rad - slot.ramp_rad)
+            .clamp(-POSITION_SLEW_RAD_S * dt_s, POSITION_SLEW_RAD_S * dt_s);
+        slot.ramp_rad += step;
+        let velocity_rad_s = if dt_s > 0.0 { step / dt_s } else { 0.0 };
+        return Some(Command::Mit {
+            position_rad: slot.ramp_rad,
+            velocity_rad_s,
+            kp: slot.config.mit_kp,
+            kd: slot.config.mit_kd,
+            torque_nm: 0.0,
+        });
     }
     let actuator = if matches!(
         kind,

@@ -24,11 +24,11 @@
 |---|---|---|
 | DJI | GM6020 | 电流、电压 |
 | DJI | M3508 + C620、M2006 + C610 | 电流 |
-| DAMIAO | J4310、J4310P、J4340、J4340P、J6248P、J8009、J8009P | MIT、位置-速度、速度、力-位置、一对四电流（实验性） |
+| DAMIAO | J3507、J4310、J4310P、J4340、J4340P、J6248P、J8009、J8009P | MIT、位置-速度、速度、力-位置、一对四电流（实验性） |
 | LingKong | MG4005、MG4010、MG5010、MG6010、MG8016、MG10015、MF9015、MF9025、MS9015、MS9025 | 扭矩、速度、多圈位置、限速多圈、单圈、增量、MS 开环、MG/MF 广播扭矩 |
 
 CAN1 接受表内全部型号。CAN2/CAN3 是 CAN FD 总线，只提供已确认支持 FD 的 DAMIAO 型号：
-DM4310、DM4310P、DM4340、DM4340P、DM6248P、DM8009、DM8009P，模式为 MIT、位置-速度、速度、
+DM3507、DM4310、DM4310P、DM4340、DM4340P、DM6248P、DM8009、DM8009P，模式为 MIT、位置-速度、速度、
 力-位置。
 
 
@@ -44,6 +44,7 @@ DM4310、DM4310P、DM4340、DM4340P、DM6248P、DM8009、DM8009P，模式为 MIT
 can-bus-test/
 ├── can-bus-core/       无 std 的协议目录、槽位表、PID、统计、遥测
 ├── firmware/           DM-MC-02 镜像；USB、CAN 与 1 kHz 循环，不含电机协议
+├── robot-arm-test-firmware/  九关节机械臂专用镜像；CAN2 上的 MIT 位置闭环
 ├── gui/                eframe/egui 串口控制台
 ├── vendor/             从 fleet-2027 引入的 crate：can-frame、validate、devices、dm-mc02
 ├── docs/               协议、自定义描述符、接线

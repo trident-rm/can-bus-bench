@@ -26,6 +26,7 @@ pub enum Model {
     Dm6248P,
     Dm8009,
     Dm8009P,
+    Dm3507,
     LkMg4005,
     LkMg4010,
     LkMg5010,
@@ -155,6 +156,7 @@ impl Model {
         Model::Dm6248P,
         Model::Dm8009,
         Model::Dm8009P,
+        Model::Dm3507,
         Model::LkMg4005,
         Model::LkMg4010,
         Model::LkMg5010,
@@ -222,6 +224,8 @@ impl Model {
             Model::Dm6248P => dm_info(self, "DM6248P", 60.0, 48.0, 41.045, 30.0, 7.0),
             Model::Dm8009 => dm_info(self, "DM8009", 160.0, 9.0, 41.045, 20.0, 46.0),
             Model::Dm8009P => dm_info(self, "DM8009P", 168.0, 9.0, 41.045, 20.0, 46.0),
+            // DM-J3507-2EC: 7:1, 0.8 Nm rated and 3 Nm peak, 460 rpm no-load at 24 V.
+            Model::Dm3507 => dm_info(self, "DM3507", 460.0, 7.0, 8.3, 3.0, 48.0),
             Model::LkMg4005 => lk_info(self, "LKMG4005", 320.0, 10.0, 2.5, LK_MODES),
             Model::LkMg4010 => lk_info(self, "LKMG4010", 320.0, 10.0, 4.5, LK_MODES),
             Model::LkMg5010 => lk_info(self, "LKMG5010", 320.0, 10.0, 7.0, LK_MODES),
@@ -303,7 +307,7 @@ impl Model {
         }
     }
 
-    /// Whether the vendor documents this model as CAN FD capable. The seven DAMIAO J models are
+    /// Whether the vendor documents this model as CAN FD capable. The eight DAMIAO J models are
     /// confirmed by their official selection material; DJI, LingKong and custom motors are not.
     pub const fn supports_fd(self) -> bool {
         matches!(
@@ -315,6 +319,7 @@ impl Model {
                 | Self::Dm6248P
                 | Self::Dm8009
                 | Self::Dm8009P
+                | Self::Dm3507
         )
     }
 

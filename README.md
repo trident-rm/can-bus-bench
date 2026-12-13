@@ -32,11 +32,11 @@ the motors on its bus and shows the bus load, loss rate and speed curves live.
 |---|---|---|
 | DJI | GM6020 | current, voltage |
 | DJI | M3508 + C620, M2006 + C610 | current |
-| DAMIAO | J4310, J4310P, J4340, J4340P, J6248P, J8009, J8009P | MIT, position-velocity, velocity, force-position, one-to-four current (experimental) |
+| DAMIAO | J3507, J4310, J4310P, J4340, J4340P, J6248P, J8009, J8009P | MIT, position-velocity, velocity, force-position, one-to-four current (experimental) |
 | LingKong | MG4005, MG4010, MG5010, MG6010, MG8016, MG10015, MF9015, MF9025, MS9015, MS9025 | torque, speed, multi-turn position, speed-limited multi-turn, single-turn, incremental, MS open loop, MG/MF broadcast torque |
 
 CAN1 accepts every model in the table. CAN2/CAN3 are CAN FD buses and only offer the confirmed
-DAMIAO FD models: DM4310, DM4310P, DM4340, DM4340P, DM6248P, DM8009 and DM8009P, with MIT,
+DAMIAO FD models: DM3507, DM4310, DM4310P, DM4340, DM4340P, DM6248P, DM8009 and DM8009P, with MIT,
 position-velocity, velocity and force-position; the shared one-to-four current mode stays on CAN1.
 DJI, LingKong and custom motors are classic-only here. DAMIAO's FD application layer is still the
 8-byte protocol; the frame is sent as a true FD frame with bit-rate switching.
@@ -56,6 +56,7 @@ The custom descriptor is in
 can-bus-test/
 ├── can-bus-core/       no_std protocol catalogue, slot table, PID, statistics, telemetry
 ├── firmware/           the DM-MC-02 image; USB, CAN and 1 kHz loop, no motor protocol
+├── robot-arm-test-firmware/  fixed nine-joint arm image; MIT position on CAN2
 ├── gui/                the eframe/egui serial console
 ├── vendor/             vendored fleet-2027 crates: can-frame, validate, devices, dm-mc02
 ├── docs/               protocols, custom descriptor, wiring

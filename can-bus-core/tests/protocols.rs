@@ -333,7 +333,7 @@ fn dm_reply(master_id: u16) -> Frame {
     Frame::from_array(master_id, [0x11, 0x7F, 0xFF, 0x80, 0x08, 0x00, 30, 30])
 }
 
-const FD_MODELS: [Model; 7] = [
+const FD_MODELS: [Model; 8] = [
     Model::Dm4310,
     Model::Dm4310P,
     Model::Dm4340,
@@ -341,6 +341,7 @@ const FD_MODELS: [Model; 7] = [
     Model::Dm6248P,
     Model::Dm8009,
     Model::Dm8009P,
+    Model::Dm3507,
 ];
 
 #[test]
@@ -494,4 +495,59 @@ fn a_dm_id_whose_command_frame_would_overflow_is_rejected() {
     assert!(config.validate().is_ok());
     config.can_id = 0x600;
     assert_eq!(config.validate(), Err(ConfigError::CanIdOutOfRange));
+}
+
+#[test]
+fn a_mit_position_target_sends_the_slewed_angle_and_gains() {
+    let mut app = App::<32>::new(0, Bus::Can2);
+    let mut config = SlotConfig::new(Model::Dm6248P, ControlMode::Mit, 1);
+    config.master_id = 1;
+    config.mit_kp = 40.0;
+    config.mit_kd = 2.0;
+    app.add_motor(config, 0).expect("a MIT motor on CAN2");
+    app.receive(&dm_reply(1), 1_000);
+    app.start(2_000).expect("feedback is fresh");
+    assert!(app.set_position(0, 0.4, 2_000));
+    assert_eq!(app.position_target(0), Some(0.4));
+
+    let mut queue = FrameQueue::new();
+    app.step(3_000, 1_000, &mut queue);
+    let frame = queue.as_slice().last().copied().expect("a command frame");
+    assert_eq!(frame.id(), 1);
+    let b = frame.data();
+    let position = u16::from_be_bytes([b[0], b[1]]);
+    let velocity = u16::from(b[2]) << 4 | u16::from(b[3] >> 4);
+    let kp = u16::from(b[3] & 0x0F) << 8 | u16::from(b[4]);
+    let kd = u16::from(b[5]) << 4 | u16::from(b[6] >> 4);
+
+    let p_max = Model::Dm6248P.info().default_p_max_rad;
+    let v_max = Model::Dm6248P.info().default_v_max_rad_s;
+    let step = can_bus_core::app::POSITION_SLEW_RAD_S * 0.001;
+    let position_raw = ((step + p_max) * 65535.0 / (2.0 * p_max) + 0.5) as u16;
+    let velocity_raw =
+        ((can_bus_core::app::POSITION_SLEW_RAD_S + v_max) * 4095.0 / (2.0 * v_max) + 0.5) as u16;
+    assert_eq!(position, position_raw);
+    assert_eq!(velocity, velocity_raw);
+    assert_eq!(kp, (40.0 * 4095.0 / 500.0 + 0.5) as u16);
+    assert_eq!(kd, (2.0 * 4095.0 / 5.0 + 0.5) as u16);
+
+    app.set_target(0, 100.0, 4_000);
+    assert_eq!(app.position_target(0), None);
+}
+
+#[test]
+fn hold_position_starts_from_the_reported_angle() {
+    let mut app = App::<32>::new(0, Bus::Can2);
+    let mut config = SlotConfig::new(Model::Dm3507, ControlMode::Mit, 2);
+    config.master_id = 2;
+    app.add_motor(config, 0).expect("a DM3507 on CAN2");
+    app.receive(&dm_reply(2), 1_000);
+    assert!(app.hold_position(0, 1_000));
+    let target = app.position_target(0).expect("a held target");
+    let reported = app
+        .slot(0)
+        .and_then(|slot| slot.feedback(1_000))
+        .expect("feedback")
+        .position_rad;
+    assert!((target - reported).abs() < 0.0001);
 }

@@ -1,5 +1,6 @@
 /target
 /firmware/target
+/robot-arm-test-firmware/target
 /dist
 /logs
 /profiles

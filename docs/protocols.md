@@ -129,10 +129,10 @@ CAN1. Slot indices are per bus and zero based.
 | `START` `STOP` `ZERO` `CLEAR` | test control over every enabled bus |
 | `PING` `HELP` | liveness and help |
 
-CAN2/CAN3 accept only the DAMIAO DM4310, DM4310P, DM4340, DM4340P, DM6248P, DM8009 and DM8009P in
-MIT, position-velocity, velocity and force-position; DJI, LingKong, custom and the shared one-to-four
-current mode are classic-CAN only. Disabling a running bus sends its disable frames for 500 ms
-before it stops being serviced.
+CAN2/CAN3 accept only the DAMIAO DM3507, DM4310, DM4310P, DM4340, DM4340P, DM6248P, DM8009 and
+DM8009P in MIT, position-velocity, velocity and force-position; DJI, LingKong, custom and the shared
+one-to-four current mode are classic-CAN only. Disabling a running bus sends its disable frames for
+500 ms before it stops being serviced.
 
 `CFG ADD` for a custom motor appends its 86-byte descriptor as hex; see
 [custom-protocol.md](custom-protocol.md).
@@ -163,7 +163,10 @@ slot order. A parser may also accept the older 24-field form and treat it as CAN
 
 ## Test semantics
 
-- The test target is always a speed in output rpm.
+- The test target is always a speed in output rpm, except a MIT slot that has been given an
+  absolute position target: that clears the speed target and sends the slewed angle with the
+  slot's MIT kp/kd and zero torque feedforward. The GUI sets speed targets; the dedicated arm
+  firmware in [robot-arm-test-firmware/](../robot-arm-test-firmware/) uses position targets.
 - Current, voltage and torque modes close a speed PID in the firmware; open loop sends each
   motor's own value instead.
 - Speed modes send the target straight to the motor's own speed loop.

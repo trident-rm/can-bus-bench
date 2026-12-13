@@ -14,13 +14,14 @@ configures the buses and displays telemetry.
 |---|---|---|
 | `can-bus-core/` | `can-bus-core` — all motor protocols, slot table, PID, statistics, telemetry | Host and MCU |
 | `firmware/` | `can-bus-firmware` — USB CDC, three CAN buses, 1 kHz loop | `thumbv7em-none-eabihf` only |
+| `robot-arm-test-firmware/` | `robot-arm-test-firmware` — fixed nine-joint arm, MIT position on CAN2 | `thumbv7em-none-eabihf` only |
 | `gui/` | `can-bus-gui` — eframe/egui serial console | Host |
 | `docs/` | Protocol tables, custom descriptor, wiring | — |
 | `vendor/` | Unmodified crates from fleet-2027 | Read-only |
 
-The root Cargo workspace contains `can-bus-core` and `gui`; `vendor` is excluded. `firmware` is a
-**separate workspace** with its own `.cargo/config.toml` and target — root Cargo commands do not
-cover it.
+The root Cargo workspace contains `can-bus-core` and `gui`; `vendor` is excluded. `firmware` and
+`robot-arm-test-firmware` are **separate workspaces** with their own `.cargo/config.toml` and
+target — root Cargo commands do not cover them.
 
 ## Non-negotiable architecture rules
 
@@ -34,7 +35,9 @@ cover it.
    layout, then update the recorded revision. A local edit turns future resyncs into a manual merge.
 4. **A supported motor is data, not a generated image.** Models and modes are added to
    `can-bus-core/src/catalog.rs` and `src/protocol/`; firmware must stay motor-agnostic so the same
-   binary works for any mix of motors.
+   binary works for any mix of motors. `robot-arm-test-firmware` is the one deliberate exception:
+   it compiles a fixed nine-joint table, but that table is still `SlotConfig` data and every frame
+   still comes from core.
 5. **Wire formats are contracts.** Any change to frame layout, scaling, unit, or command semantics
    requires a matching update to [docs/protocols.md](docs/protocols.md), the custom-descriptor
    limits in [docs/custom-protocol.md](docs/custom-protocol.md) where relevant, and new frame
@@ -61,10 +64,15 @@ cargo test --workspace
 cargo build --release -p can-bus-gui
 ```
 
-Firmware (separate workspace):
+Firmware (separate workspaces):
 
 ```sh
 cd firmware
+cargo fmt --check
+cargo clippy --release -- -D warnings
+cargo build --release
+
+cd ../robot-arm-test-firmware
 cargo fmt --check
 cargo clippy --release -- -D warnings
 cargo build --release
