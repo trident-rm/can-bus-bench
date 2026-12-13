@@ -1239,18 +1239,35 @@ impl GuiApp {
             }
         });
         if add {
-            let model = allowed_models(bus).next().unwrap_or(Model::Gm6020);
-            if let Some(id) = next_id(&self.state(bus).motors, model, model.info().modes[0]) {
-                let state = self.state_mut(bus);
-                state.motors.push(MotorEntry::new(model, id));
-                state.selected = Some(state.motors.len() - 1);
-                state.config_dirty = true;
-            } else {
-                self.log(format!(
-                    "{}: no free CAN ID for {}",
+            let state = self.state(bus);
+            let preferred = state
+                .selected
+                .and_then(|index| state.motors.get(index))
+                .map(|entry| entry.model);
+            let entry = model::add_entry(bus, &state.motors, state.selected);
+            match entry {
+                Some(entry) => {
+                    let model = entry.model;
+                    let state = self.state_mut(bus);
+                    state.motors.push(entry);
+                    state.selected = Some(state.motors.len() - 1);
+                    state.config_dirty = true;
+                    if let Some(preferred) = preferred
+                        && preferred != model
+                    {
+                        self.log(format!(
+                            "{}: {} has no free CAN ID; added {} instead",
+                            bus.key(),
+                            preferred.info().key,
+                            model.info().key
+                        ));
+                    }
+                }
+                None => self.log(format!(
+                    "{}: already holds {} motors",
                     bus.key(),
-                    model.info().key
-                ));
+                    bus.slots()
+                )),
             }
         }
         if duplicate && let Some(index) = self.state(bus).selected {
@@ -1314,11 +1331,9 @@ impl GuiApp {
                                 {
                                     select = Some(index);
                                 }
-                                ui.add(
-                                    egui::DragValue::new(&mut entry.can_id)
-                                        .speed(1.0)
-                                        .range(1..=2047),
-                                );
+                                ui.add(egui::DragValue::new(&mut entry.can_id).speed(1.0).range(
+                                    entry.model.can_id_range(entry.mode).unwrap_or(1..=0x7FF),
+                                ));
                                 let mut model = entry.model;
                                 egui::ComboBox::from_id_salt(("model", bus.number(), index))
                                     .selected_text(model.info().label)

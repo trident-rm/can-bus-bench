@@ -454,3 +454,44 @@ fn fd_conversion_keeps_eight_byte_payloads_and_rejects_long_ones() {
     let long = FdFrame::new(0x201, &[0; 12]).expect("12 bytes is a valid FD length");
     assert!(to_classic(&long).is_none());
 }
+
+#[test]
+fn each_model_reports_the_can_ids_its_mode_accepts() {
+    assert_eq!(
+        Model::Gm6020.can_id_range(ControlMode::Current),
+        Some(1..=7)
+    );
+    assert_eq!(
+        Model::DjiM3508.can_id_range(ControlMode::Current),
+        Some(1..=8)
+    );
+    assert_eq!(
+        Model::Dm6248P.can_id_range(ControlMode::Mit),
+        Some(1..=0x7FF)
+    );
+    assert_eq!(
+        Model::Dm6248P.can_id_range(ControlMode::Velocity),
+        Some(1..=0x5FF)
+    );
+    assert_eq!(
+        Model::Dm6248P.can_id_range(ControlMode::DmMultiCurrent),
+        Some(1..=8)
+    );
+    assert_eq!(
+        Model::LkMg4010.can_id_range(ControlMode::Speed),
+        Some(1..=32)
+    );
+    assert_eq!(
+        Model::LkMg4010.can_id_range(ControlMode::BroadcastTorque),
+        Some(1..=4)
+    );
+    assert_eq!(Model::Gm6020.can_id_range(ControlMode::Mit), None);
+}
+
+#[test]
+fn a_dm_id_whose_command_frame_would_overflow_is_rejected() {
+    let mut config = SlotConfig::new(Model::Dm6248P, ControlMode::Velocity, 0x5FF);
+    assert!(config.validate().is_ok());
+    config.can_id = 0x600;
+    assert_eq!(config.validate(), Err(ConfigError::CanIdOutOfRange));
+}

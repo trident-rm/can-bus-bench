@@ -90,51 +90,21 @@ impl SlotConfig {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         let info = self.model.info();
-        if !info.modes.contains(&self.mode) {
+        let Some(range) = self.model.can_id_range(self.mode) else {
             return Err(ConfigError::UnsupportedMode);
-        }
-        if self.can_id == 0 || self.can_id > 0x7FF {
+        };
+        if !range.contains(&self.can_id) {
             return Err(ConfigError::CanIdOutOfRange);
         }
         match self.model {
-            Model::Gm6020 if !(1..=7).contains(&self.can_id) => {
-                return Err(ConfigError::CanIdOutOfRange);
-            }
-            Model::DjiM3508 | Model::DjiM2006 if !(1..=8).contains(&self.can_id) => {
-                return Err(ConfigError::CanIdOutOfRange);
-            }
             Model::Custom => {
                 if self.custom.feedback_id > 0x7FF {
                     return Err(ConfigError::MasterIdOutOfRange);
                 }
                 self.custom.validate()?;
             }
-            _ if info.family == crate::catalog::Family::Dm => {
-                if self.master_id > 0x7FF {
-                    return Err(ConfigError::MasterIdOutOfRange);
-                }
-                let command_id = match self.mode {
-                    ControlMode::Mit => self.can_id,
-                    ControlMode::PositionVelocity => 0x100 + self.can_id,
-                    ControlMode::Velocity => 0x200 + self.can_id,
-                    ControlMode::ForcePosition => 0x300 + self.can_id,
-                    ControlMode::DmMultiCurrent => self.can_id,
-                    _ => return Err(ConfigError::UnsupportedMode),
-                };
-                if command_id > 0x7FF {
-                    return Err(ConfigError::CanIdOutOfRange);
-                }
-                if self.mode == ControlMode::DmMultiCurrent && !(1..=8).contains(&self.can_id) {
-                    return Err(ConfigError::CanIdOutOfRange);
-                }
-            }
-            _ if info.family == crate::catalog::Family::Lk => {
-                if !(1..=32).contains(&self.can_id) {
-                    return Err(ConfigError::CanIdOutOfRange);
-                }
-                if self.mode == ControlMode::BroadcastTorque && self.can_id > 4 {
-                    return Err(ConfigError::CanIdOutOfRange);
-                }
+            _ if info.family == crate::catalog::Family::Dm && self.master_id > 0x7FF => {
+                return Err(ConfigError::MasterIdOutOfRange);
             }
             _ => {}
         }

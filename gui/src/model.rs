@@ -108,12 +108,22 @@ impl MotorEntry {
             self.custom = CustomSpec::default();
         }
         self.reset_gains();
+        self.clamp_can_id();
     }
 
     pub fn set_mode(&mut self, mode: ControlMode) {
         self.mode = mode;
         self.limit = self.model.default_limit(mode);
         self.reset_gains();
+        self.clamp_can_id();
+    }
+
+    /// Keep the ID inside the new model and mode's range. The ID field cannot be dragged past it,
+    /// but a model or mode change can move the range under an existing ID.
+    fn clamp_can_id(&mut self) {
+        if let Some(range) = self.model.can_id_range(self.mode) {
+            self.can_id = self.can_id.clamp(*range.start(), *range.end());
+        }
     }
 
     fn reset_gains(&mut self) {
@@ -192,23 +202,41 @@ pub fn allowed_modes(model: Model, bus: Bus) -> &'static [ControlMode] {
     model.modes_for(bus.kind())
 }
 
-/// The first free CAN ID that the model and mode accept, or `None` when the range is full. A
-/// custom motor's descriptor is validated separately, so any free 11-bit ID is offered.
+/// The first free CAN ID that the model and mode accept, or `None` when the model's range is
+/// full. A custom motor's descriptor is validated separately, so any free 11-bit ID is offered.
 pub fn next_id(entries: &[MotorEntry], model: Model, mode: ControlMode) -> Option<u16> {
-    for candidate in 1..=0x7FF {
-        if entries.iter().any(|entry| entry.can_id == candidate) {
-            continue;
-        }
-        if model == Model::Custom {
-            return Some(candidate);
-        }
-        let mut entry = MotorEntry::new(model, candidate);
-        entry.set_mode(mode);
-        if entry.config().validate().is_ok() {
-            return Some(candidate);
-        }
+    let range = model.can_id_range(mode)?;
+    range
+        .into_iter()
+        .find(|candidate| entries.iter().all(|entry| entry.can_id != *candidate))
+}
+
+/// The motor a new Add creates: the selected motor's model when its ID range still has room,
+/// otherwise the first allowed model that does. `None` only when the bus is full; a model's ID
+/// range never takes the place of the bus's slot count.
+pub fn add_entry(bus: Bus, entries: &[MotorEntry], selected: Option<usize>) -> Option<MotorEntry> {
+    if entries.len() >= bus.slots() {
+        return None;
     }
-    None
+    let preferred = selected
+        .and_then(|index| entries.get(index))
+        .map(|entry| entry.model);
+    let mut fallback = None;
+    for model in allowed_models(bus) {
+        let Some(&mode) = model.modes_for(bus.kind()).first() else {
+            continue;
+        };
+        let Some(can_id) = next_id(entries, model, mode) else {
+            continue;
+        };
+        let mut entry = MotorEntry::new(model, can_id);
+        entry.set_mode(mode);
+        if preferred == Some(model) {
+            return Some(entry);
+        }
+        fallback.get_or_insert(entry);
+    }
+    fallback
 }
 
 pub fn validate_entries(bus: Bus, entries: &[MotorEntry]) -> Result<(), String> {
@@ -938,6 +966,50 @@ mod tests {
             next_id(&[], Model::Custom, Model::Custom.info().modes[0]),
             Some(1)
         );
+    }
+
+    #[test]
+    fn add_keeps_the_selected_model_while_its_ids_last() {
+        let mut entries: Vec<MotorEntry> = (1..=7)
+            .map(|can_id| {
+                let mut entry = MotorEntry::new(Model::DjiM3508, can_id);
+                entry.set_model(Model::Dm6248P);
+                entry
+            })
+            .collect();
+        let entry = add_entry(Bus::Can1, &entries, Some(0)).expect("8th motor");
+        assert_eq!(entry.model, Model::Dm6248P);
+        assert_eq!(entry.can_id, 8);
+        entries.push(entry);
+        assert_eq!(entries.len(), 8);
+    }
+
+    #[test]
+    fn add_falls_back_to_a_model_with_a_free_id() {
+        let entries: Vec<MotorEntry> = (1..=7)
+            .map(|can_id| MotorEntry::new(Model::Gm6020, can_id))
+            .collect();
+        let entry = add_entry(Bus::Can1, &entries, Some(0)).expect("a motor on a bus with slots");
+        assert_eq!(entry.model, Model::DjiM3508);
+        assert_eq!(entry.can_id, 8);
+    }
+
+    #[test]
+    fn add_stops_at_the_bus_slot_count() {
+        let entries = vec![MotorEntry::new(Model::Dm6248P, 1); Bus::Can1.slots()];
+        assert!(add_entry(Bus::Can1, &entries, Some(0)).is_none());
+        assert!(add_entry(Bus::Can2, &entries[..32], Some(0)).is_none());
+    }
+
+    #[test]
+    fn changing_model_or_mode_keeps_the_id_in_range() {
+        let mut gm = MotorEntry::new(Model::DjiM3508, 8);
+        gm.set_model(Model::Gm6020);
+        assert_eq!(gm.can_id, 7);
+
+        let mut dm = MotorEntry::new(Model::Dm6248P, 0x600);
+        dm.set_mode(ControlMode::Velocity);
+        assert_eq!(dm.can_id, 0x5FF);
     }
 
     #[test]

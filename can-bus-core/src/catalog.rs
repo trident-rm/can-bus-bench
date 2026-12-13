@@ -2,6 +2,7 @@
 //! driver's thermal limit: the test's per-motor output limit starts below them.
 
 use crate::bus::BusKind;
+use core::ops::RangeInclusive;
 
 /// The vendor family, which decides how a mode becomes a frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -328,6 +329,31 @@ impl Model {
             BusKind::Classic => self.info().modes,
             BusKind::Fd => self.fd_modes(),
         }
+    }
+
+    /// The CAN IDs this model accepts in `mode`, or `None` when the model does not offer the
+    /// mode. The vendor fixes the range: a GM6020 stops at 7 and an M3508 at 8, while a DAMIAO
+    /// command frame offsets the ID by mode. The bus slot count is a separate limit.
+    pub fn can_id_range(self, mode: ControlMode) -> Option<RangeInclusive<u16>> {
+        if !self.info().modes.contains(&mode) {
+            return None;
+        }
+        Some(match self {
+            Self::Gm6020 => 1..=7,
+            Self::DjiM3508 | Self::DjiM2006 => 1..=8,
+            _ => match self.info().family {
+                Family::Dm => match mode {
+                    ControlMode::DmMultiCurrent => 1..=8,
+                    ControlMode::PositionVelocity => 1..=0x6FF,
+                    ControlMode::Velocity => 1..=0x5FF,
+                    ControlMode::ForcePosition => 1..=0x4FF,
+                    _ => 1..=0x7FF,
+                },
+                Family::Lk if mode == ControlMode::BroadcastTorque => 1..=4,
+                Family::Lk => 1..=32,
+                Family::Dji | Family::Custom => 1..=0x7FF,
+            },
+        })
     }
 }
 
