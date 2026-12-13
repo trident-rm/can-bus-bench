@@ -15,7 +15,7 @@ are not opened.
 
 - Every node shares ground; 120 Ω at both ends of the bus.
 - Every motor must use the same FD data rate; a classic-only device must not share this bus.
-- The probe's USB port is not used; the GUI/terminal opens the board's USB-C port.
+- The probe's USB port is not used; the host opens the board's USB-C port.
 
 ## Motor setup
 
@@ -29,23 +29,23 @@ Before the firmware can control the arm, each motor must be configured with the 
 | VMAX / TMAX | match the table below |
 | CAN FD | enabled, 1 Mbit/s nominal / 5 Mbit/s data |
 
-The firmware carries its own PMAX/VMAX/TMAX copy in `src/main.rs`. If a motor's registers differ,
-the positions, speeds and torques on that joint are scaled wrongly even though the frames are
-valid.
+The firmware uses the catalogue's model defaults: PMAX = π and the VMAX/TMAX in the table below. If
+a motor's registers differ, the positions, speeds and torques on that joint are scaled wrongly even
+though the frames are valid.
 
 ## Joint table
 
-| Slot | CAN ID | Model | Output limit | VMAX | TMAX | MIT kp | MIT kd |
-|---|---|---|---|---|---|---|---|
-| 0 | 1 | DM6248P | 20 N·m | 7 rad/s | 30 N·m | 50 | 2.0 |
-| 1 | 2 | DM6248P | 20 N·m | 7 rad/s | 30 N·m | 50 | 2.0 |
-| 2 | 3 | DM6248P | 20 N·m | 7 rad/s | 30 N·m | 50 | 2.0 |
-| 3 | 4 | DM4340 | 20 N·m | 10 rad/s | 28 N·m | 40 | 1.5 |
-| 4 | 5 | DM4340 | 20 N·m | 10 rad/s | 28 N·m | 40 | 1.5 |
-| 5 | 6 | DM4340 | 20 N·m | 10 rad/s | 28 N·m | 40 | 1.5 |
-| 6 | 7 | DM4310 | 8 N·m | 30 rad/s | 10 N·m | 30 | 1.0 |
-| 7 | 8 | DM3507 | 2 N·m | 48 rad/s | 3 N·m | 12 | 0.4 |
-| 8 | 9 | DM3507 | 2 N·m | 48 rad/s | 3 N·m | 12 | 0.4 |
+| Slot | CAN ID | Model | VMAX | TMAX | MIT kp | MIT kd |
+|---|---|---|---|---|---|---|
+| 0 | 1 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
+| 1 | 2 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
+| 2 | 3 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
+| 3 | 4 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
+| 4 | 5 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
+| 5 | 6 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
+| 6 | 7 | DM4310 | 30 rad/s | 10 N·m | 30 | 1.0 |
+| 7 | 8 | DM3507 | 48 rad/s | 3 N·m | 12 | 0.4 |
+| 8 | 9 | DM3507 | 48 rad/s | 3 N·m | 12 | 0.4 |
 
 DM3507 is modelled as the DM-J3507-2EC (7:1, 0.8 N·m rated / 3 N·m peak, about 460 rpm no-load at
 24 V). The gains are starting points, not a tuned result; tune them with `MIT` while watching the
@@ -103,7 +103,7 @@ does not parse it.
 Nine MIT motors at 1 kHz put 18 eight-byte FD frames on CAN2 every millisecond. The repository's
 conservative accounting prices each at 60 nominal-bit equivalents, about 108% of a 1 Mbit/s
 nominal bus. Watch `tx_fail` and bus load in `$S`; if frames are dropped, lower `CONTROL_HZ` in
-`src/main.rs` (500 Hz roughly halves the load) or move part of the arm to CAN3.
+`src/main.rs` (500 Hz roughly halves the load).
 
 ## Build and flash
 

@@ -42,13 +42,13 @@ DM3507、DM4310、DM4310P、DM4340、DM4340P、DM6248P、DM8009、DM8009P，模�
 
 ```text
 can-bus-test/
-├── can-bus-core/       无 std 的协议目录、槽位表、PID、统计、遥测
-├── firmware/           DM-MC-02 镜像；USB、CAN 与 1 kHz 循环，不含电机协议
+├── can-bus-core/             无 std 的协议目录、槽位表、PID、统计、遥测
+├── firmware/                 DM-MC-02 镜像；USB、CAN 与 1 kHz 循环，不含电机协议
 ├── robot-arm-test-firmware/  九关节机械臂专用镜像；CAN2 上的 MIT 位置闭环
-├── gui/                eframe/egui 串口控制台
-├── vendor/             从 fleet-2027 引入的 crate：can-frame、validate、devices、dm-mc02
-├── docs/               协议、自定义描述符、接线
-└── .github/workflows/  主机与固件检查、发布产物
+├── gui/                      eframe/egui 串口控制台
+├── vendor/                   从 fleet-2027 引入的 crate：can-frame、validate、devices、dm-mc02
+├── docs/                     协议、自定义描述符、接线
+└── .github/workflows/        主机与固件检查、发布产物
 ```
 
 

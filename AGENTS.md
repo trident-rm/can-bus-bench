@@ -25,11 +25,12 @@ target — root Cargo commands do not cover them.
 
 ## Non-negotiable architecture rules
 
-1. **Motor bytes live only in `can-bus-core/src/protocol/`.** `firmware` and `gui` never build or
-   decode a motor frame themselves; both use the catalogue in core. Do not add a vendor protocol
-   table to the firmware or the GUI.
-2. **`can-bus-core` and `firmware` are `no_std`, no heap, `#![forbid(unsafe_code)]`.** Do not add
-   `std`, allocation, or `unsafe` to them. Host-only conveniences belong in `gui`.
+1. **Motor bytes live only in `can-bus-core/src/protocol/`.** `firmware`,
+   `robot-arm-test-firmware` and `gui` never build or decode a motor frame themselves; all use the
+   catalogue in core. Do not add a vendor protocol table to a firmware or the GUI.
+2. **`can-bus-core`, `firmware` and `robot-arm-test-firmware` are `no_std`, no heap,
+   `#![forbid(unsafe_code)]`.** Do not add `std`, allocation, or `unsafe` to them. Host-only
+   conveniences belong in `gui`.
 3. **`vendor/` is upstream code.** Never edit it. To update, follow the rsync procedure in
    [vendor/UPSTREAM.md](vendor/UPSTREAM.md), keep the trimmed workspace member lists and relative
    layout, then update the recorded revision. A local edit turns future resyncs into a manual merge.

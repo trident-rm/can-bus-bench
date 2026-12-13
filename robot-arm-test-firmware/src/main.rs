@@ -1,4 +1,4 @@
-//! Dedicated DM-MC-02 firmware for one 9-joint arm on CAN2.
+//! Dedicated DM-MC-02 firmware for one nine-joint arm on CAN2.
 //!
 //! The joint table is compiled in: three DM6248P, three DM4340, one DM4310 and two DM3507, all in
 //! MIT position mode on CAN IDs 1-9. Unlike the general firmware this image starts with a fixed
@@ -47,53 +47,34 @@ static POSITION: StaticCell<TextBuf<POSITION_BITS>> = StaticCell::new();
 static TO_USB: Pipe<CriticalSectionRawMutex, 4608> = Pipe::new();
 static FROM_USB: Channel<CriticalSectionRawMutex, Event, 4> = Channel::new();
 
-/// One compiled-in joint. The gains and PMAX/VMAX/TMAX are starting values, not a tuned result;
-/// they must match the values written into the motor with the DAMIAO tool.
+/// One compiled-in joint. The gains are starting values, not a tuned result.
 #[derive(Clone, Copy)]
 struct Joint {
     model: Model,
     can_id: u16,
-    /// The test loop's output limit in Nm. Position control sends no torque feedforward, so this
-    /// only bounds the speed PID that a later speed target would use.
-    limit: f32,
-    p_max_rad: f32,
-    v_max_rad_s: f32,
-    t_max_nm: f32,
     mit_kp: f32,
     mit_kd: f32,
 }
 
-const fn joint(
-    model: Model,
-    can_id: u16,
-    limit: f32,
-    v_max: f32,
-    t_max: f32,
-    kp: f32,
-    kd: f32,
-) -> Joint {
+const fn joint(model: Model, can_id: u16, kp: f32, kd: f32) -> Joint {
     Joint {
         model,
         can_id,
-        limit,
-        p_max_rad: core::f32::consts::PI,
-        v_max_rad_s: v_max,
-        t_max_nm: t_max,
         mit_kp: kp,
         mit_kd: kd,
     }
 }
 
 const JOINTS: [Joint; 9] = [
-    joint(Model::Dm6248P, 1, 20.0, 7.0, 30.0, 50.0, 2.0),
-    joint(Model::Dm6248P, 2, 20.0, 7.0, 30.0, 50.0, 2.0),
-    joint(Model::Dm6248P, 3, 20.0, 7.0, 30.0, 50.0, 2.0),
-    joint(Model::Dm4340, 4, 20.0, 10.0, 28.0, 40.0, 1.5),
-    joint(Model::Dm4340, 5, 20.0, 10.0, 28.0, 40.0, 1.5),
-    joint(Model::Dm4340, 6, 20.0, 10.0, 28.0, 40.0, 1.5),
-    joint(Model::Dm4310, 7, 8.0, 30.0, 10.0, 30.0, 1.0),
-    joint(Model::Dm3507, 8, 2.0, 48.0, 3.0, 12.0, 0.4),
-    joint(Model::Dm3507, 9, 2.0, 48.0, 3.0, 12.0, 0.4),
+    joint(Model::Dm6248P, 1, 50.0, 2.0),
+    joint(Model::Dm6248P, 2, 50.0, 2.0),
+    joint(Model::Dm6248P, 3, 50.0, 2.0),
+    joint(Model::Dm4340, 4, 40.0, 1.5),
+    joint(Model::Dm4340, 5, 40.0, 1.5),
+    joint(Model::Dm4340, 6, 40.0, 1.5),
+    joint(Model::Dm4310, 7, 30.0, 1.0),
+    joint(Model::Dm3507, 8, 12.0, 0.4),
+    joint(Model::Dm3507, 9, 12.0, 0.4),
 ];
 
 #[derive(Clone, Copy)]
@@ -234,8 +215,7 @@ async fn main(spawner: Spawner) {
     let position = POSITION.init(TextBuf::new());
     let mut queue = FrameQueue::new();
     send_notice(format_args!(
-        "ready: 9-joint arm on CAN2 FD, MIT position, IDs 1-9. Send START, then POS <slot> <rad>; \
-         the loop stops 3 s after the last command."
+        "ready: 9-joint arm on CAN2 FD, MIT position, IDs 1-9. Send START; a command is needed every 3 s."
     ));
 
     let mut ticker = Ticker::every(Duration::from_hz(CONTROL_HZ));
@@ -314,12 +294,9 @@ async fn main(spawner: Spawner) {
 
 fn load_joints(app: &mut App<32>, now_us: u64) -> Result<(), can_bus_core::ConfigError> {
     for joint in JOINTS {
+        // PMAX, VMAX, TMAX and the output limit come from the catalogue's model defaults.
         let mut config = SlotConfig::new(joint.model, ControlMode::Mit, joint.can_id);
         config.master_id = joint.can_id;
-        config.limit = joint.limit;
-        config.p_max_rad = joint.p_max_rad;
-        config.v_max_rad_s = joint.v_max_rad_s;
-        config.t_max_nm = joint.t_max_nm;
         config.mit_kp = joint.mit_kp;
         config.mit_kd = joint.mit_kd;
         app.add_motor(config, now_us)?;

@@ -522,10 +522,10 @@ fn a_mit_position_target_sends_the_slewed_angle_and_gains() {
 
     let p_max = Model::Dm6248P.info().default_p_max_rad;
     let v_max = Model::Dm6248P.info().default_v_max_rad_s;
-    let step = can_bus_core::app::POSITION_SLEW_RAD_S * 0.001;
-    let position_raw = ((step + p_max) * 65535.0 / (2.0 * p_max) + 0.5) as u16;
-    let velocity_raw =
-        ((can_bus_core::app::POSITION_SLEW_RAD_S + v_max) * 4095.0 / (2.0 * v_max) + 0.5) as u16;
+    let slew = can_bus_core::app::POSITION_SLEW_RAD_S;
+    let dt_s = 0.001;
+    let position_raw = ((slew * dt_s + p_max) * 65535.0 / (2.0 * p_max) + 0.5) as u16;
+    let velocity_raw = ((slew + v_max) * 4095.0 / (2.0 * v_max) + 0.5) as u16;
     assert_eq!(position, position_raw);
     assert_eq!(velocity, velocity_raw);
     assert_eq!(kp, (40.0 * 4095.0 / 500.0 + 0.5) as u16);

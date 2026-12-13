@@ -66,13 +66,7 @@ fn start(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
         }
         return;
     }
-    let mut held = 0;
-    for index in 0..app.count() {
-        if app.hold_position(index, now_us) {
-            held += 1;
-        }
-    }
-    if held != app.count() {
+    if hold_all(app, now_us) != app.count() {
         notice(out, "could not read every joint angle");
         return;
     }
@@ -85,12 +79,7 @@ fn start(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
 }
 
 fn hold(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
-    let mut held = 0;
-    for index in 0..app.count() {
-        if app.hold_position(index, now_us) {
-            held += 1;
-        }
-    }
+    let held = hold_all(app, now_us);
     if held == app.count() {
         let _ = writeln!(out, "$R,held,{held}");
     } else {
@@ -99,6 +88,13 @@ fn hold(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
             "some joints have no feedback; HOLD did not apply to them",
         );
     }
+}
+
+/// Holds every joint that has feedback and returns how many did.
+fn hold_all(app: &mut App<32>, now_us: u64) -> usize {
+    (0..app.count())
+        .filter(|index| app.hold_position(*index, now_us))
+        .count()
 }
 
 fn position(
