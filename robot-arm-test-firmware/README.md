@@ -35,25 +35,18 @@ though the frames are valid.
 
 ## Joint table
 
-| Slot | CAN ID | Model | VMAX | TMAX | MIT kp | MIT kd |
+| Name | CAN ID | Model | VMAX | TMAX | MIT kp | MIT kd |
 |---|---|---|---|---|---|---|
-| 0 | 1 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
-| 1 | 2 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
-| 2 | 3 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
-| 3 | 4 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
-| 4 | 5 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
-| 5 | 6 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
-| 6 | 7 | DM4310 | 30 rad/s | 10 N·m | 30 | 1.0 |
-| 7 | 8 | DM3507 | 48 rad/s | 3 N·m | 12 | 0.4 |
-| 8 | 9 | DM3507 | 48 rad/s | 3 N·m | 12 | 0.4 |
+| Upright | 1 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
+| J0 | 2 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
+| J1 | 3 | DM6248P | 7 rad/s | 30 N·m | 50 | 2.0 |
+| J2 | 4 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
+| J3 | 5 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
+| J4 | 6 | DM4340 | 10 rad/s | 28 N·m | 40 | 1.5 |
+| J5 | 7 | DM4310 | 30 rad/s | 10 N·m | 30 | 1.0 |
+| J6 | 8 | DM3507 | 48 rad/s | 3 N·m | 12 | 0.4 |
+| J7 | 9 | DM3507 | 48 rad/s | 3 N·m | 12 | 0.4 |
 
-DM3507 is modelled as the DM-J3507-2EC (7:1, 0.8 N·m rated / 3 N·m peak, about 460 rpm no-load at
-24 V). The gains are starting points, not a tuned result; tune them with `MIT` while watching the
-joint.
-
-PMAX is π rad for every joint. MIT position is single-turn and biased around zero, so a joint that
-must travel more than half a turn needs a different joint mechanism or a position mode that reports
-multi-turn angle.
 
 ## Control
 

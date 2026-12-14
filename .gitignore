@@ -4,5 +4,6 @@
 /dist
 /logs
 /profiles
+/local_commands.md
 *.csv
 .DS_Store

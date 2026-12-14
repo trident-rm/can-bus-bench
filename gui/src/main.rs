@@ -16,11 +16,11 @@ use can_bus_core::{Bus, BusMask};
 use eframe::egui::{self, RichText};
 use egui_plot::{Legend, Line, LineStyle, Plot};
 use model::{
-    BusSnapshot, CsvLog, HISTORY_SECONDS, History, MotorEntry, MotorSample, Profile, Sample,
-    allowed_models, allowed_modes, bytes_hex, endian_label, field_kind_label, field_type_label,
-    next_id, quantity_label,
+    ArmHistory, BusSnapshot, CsvLog, HISTORY_SECONDS, History, MotorEntry, MotorSample,
+    PositionSample, Profile, Sample, allowed_models, allowed_modes, bytes_hex, endian_label,
+    field_kind_label, field_type_label, next_id, quantity_label,
 };
-use serial::{LinkEvent, SerialLink, board_port, list_ports};
+use serial::{LinkEvent, SerialLink, board_port, is_arm_port, list_ports};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -29,6 +29,41 @@ use std::time::{Duration, Instant};
 /// second. A bus whose telemetry has gone quiet is not refreshed, so the host cannot keep motors
 /// running blind.
 const HEARTBEAT_PERIOD: Duration = Duration::from_secs(1);
+
+/// The nine joints of the dedicated arm image, in the order its `$S` and `$P` lines use.
+const ARM_MODELS: [(u16, Model); 9] = [
+    (1, Model::Dm6248P),
+    (2, Model::Dm6248P),
+    (3, Model::Dm6248P),
+    (4, Model::Dm4340),
+    (5, Model::Dm4340),
+    (6, Model::Dm4340),
+    (7, Model::Dm4310),
+    (8, Model::Dm3507),
+    (9, Model::Dm3507),
+];
+
+struct ArmState {
+    latest: Option<Sample>,
+    last_sample: Option<Instant>,
+    position: Option<PositionSample>,
+    last_position: Option<Instant>,
+    history: ArmHistory,
+    mismatch_warned: bool,
+}
+
+impl ArmState {
+    fn new() -> Self {
+        Self {
+            latest: None,
+            last_sample: None,
+            position: None,
+            last_position: None,
+            history: ArmHistory::new(ARM_MODELS.len()),
+            mismatch_warned: false,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct CustomEditor {
@@ -93,6 +128,10 @@ struct GuiApp {
     profile_name: String,
     started_at: Instant,
     last_heartbeat: Instant,
+    arm: ArmState,
+    arm_mode: bool,
+    show_arm: bool,
+    arm_show_targets: bool,
     sim: bool,
     sim_started: Instant,
     sim_last: Instant,
@@ -129,6 +168,10 @@ impl GuiApp {
             profile_name: "default".into(),
             started_at: Instant::now(),
             last_heartbeat: Instant::now(),
+            arm: ArmState::new(),
+            arm_mode: false,
+            show_arm: false,
+            arm_show_targets: false,
             sim,
             sim_started: Instant::now(),
             sim_last: Instant::now(),
@@ -241,6 +284,8 @@ impl GuiApp {
         match SerialLink::open(&self.port) {
             Ok(link) => {
                 self.link = Some(link);
+                self.arm_mode = is_arm_port(&self.port);
+                self.arm = ArmState::new();
                 self.status = "connected".into();
                 self.csv = None;
                 self.csv_path = None;
@@ -251,6 +296,12 @@ impl GuiApp {
                 }
                 self.send("CAPS");
                 self.send("STATUS");
+                if self.arm_mode {
+                    self.show_arm = true;
+                    self.log("robot-arm-test-firmware detected; opening arm analysis");
+                    return;
+                }
+                self.show_arm = false;
                 // A previous session may have left the board running; STOP first, then replace
                 // the motor list and select the buses this window uses.
                 self.send("STOP");
@@ -343,6 +394,10 @@ impl GuiApp {
         }
         self.last_heartbeat = Instant::now();
         if self.link.is_none() {
+            return;
+        }
+        if self.arm_mode {
+            self.send("PING");
             return;
         }
         let buses: Vec<Bus> = Bus::ALL
@@ -576,23 +631,42 @@ impl GuiApp {
     fn handle_line(&mut self, line: &str) {
         if line.starts_with("$S,") {
             match Sample::parse(line) {
+                Ok(sample) if self.arm_mode => self.on_arm_sample(sample),
                 Ok(sample) => self.on_sample(sample),
                 Err(error) => self.log(format!("bad telemetry: {error}")),
             }
             return;
         }
-        if let Some(rest) = line.strip_prefix("$R,caps,")
-            && let Some(version) = rest
-                .split(',')
-                .next()
-                .and_then(|text| text.parse::<u32>().ok())
-        {
-            self.protocol_version = version;
-            if version < 2 {
-                self.enabled = BusMask::only(Bus::Can1);
-                self.view_bus = Bus::Can1;
-                self.setup_bus = Bus::Can1;
-                self.log("firmware is single-bus; showing CAN1 only");
+        if line.starts_with("$R,pong,") {
+            return;
+        }
+        if line.starts_with("$P,") {
+            if !self.arm_mode {
+                self.arm_mode = true;
+                self.show_arm = true;
+                self.log("robot-arm-test-firmware detected; opening arm analysis");
+            }
+            match PositionSample::parse(line) {
+                Ok(position) => self.on_arm_position(position),
+                Err(error) => self.log(format!("bad position telemetry: {error}")),
+            }
+            return;
+        }
+        if let Some(rest) = line.strip_prefix("$R,caps,") {
+            let mut fields = rest.split(',');
+            if let Some(version) = fields.next().and_then(|text| text.parse::<u32>().ok()) {
+                self.protocol_version = version;
+                let bus_count = fields.next().and_then(|text| text.parse::<usize>().ok());
+                if version < 2 {
+                    self.enabled = BusMask::only(Bus::Can1);
+                    self.view_bus = Bus::Can1;
+                    self.setup_bus = Bus::Can1;
+                    self.log("firmware is single-bus; showing CAN1 only");
+                } else if bus_count == Some(1) && !self.arm_mode {
+                    self.arm_mode = true;
+                    self.show_arm = true;
+                    self.log("robot-arm-test-firmware detected; opening arm analysis");
+                }
             }
         }
         if let Some(rest) = line.strip_prefix("$R,cfg,") {
@@ -649,6 +723,33 @@ impl GuiApp {
                 "{key}: firmware reports {reported} motor(s), the list has {configured}; apply the motor list again"
             ));
         }
+    }
+
+    fn on_arm_sample(&mut self, sample: Sample) {
+        if sample.count != ARM_MODELS.len() && !self.arm.mismatch_warned {
+            self.arm.mismatch_warned = true;
+            self.log(format!(
+                "arm firmware reports {} motor(s); the arm window expects {}",
+                sample.count,
+                ARM_MODELS.len()
+            ));
+        }
+        if self.csv.is_none() && !self.sim {
+            self.open_csv();
+        }
+        let csv_error = self.csv.as_mut().and_then(|csv| csv.write(&sample).err());
+        if let Some(error) = csv_error {
+            self.log(format!("CSV write failed: {error}"));
+            self.csv = None;
+        }
+        self.arm.latest = Some(sample);
+        self.arm.last_sample = Some(Instant::now());
+    }
+
+    fn on_arm_position(&mut self, position: PositionSample) {
+        self.arm.history.push(&position);
+        self.arm.position = Some(position);
+        self.arm.last_position = Some(Instant::now());
     }
 
     fn save_profile(&mut self) {
@@ -789,25 +890,37 @@ impl GuiApp {
                     palette.muted_text
                 };
                 ui.colored_label(color, &self.status);
+                if self.arm_mode && ui.button("Arm analysis").clicked() {
+                    self.show_arm = true;
+                }
                 ui.label(
                     RichText::new("The board's USB-C port is the link.").color(palette.muted_text),
                 );
             });
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Buses");
-                let enabled = self.enabled;
-                for bus in Bus::ALL {
-                    let mut on = enabled.contains(bus);
-                    let available = self.protocol_version >= 2 || bus == Bus::Can1;
-                    if ui
-                        .add_enabled(available, egui::Checkbox::new(&mut on, bus.key()))
-                        .changed()
-                    {
-                        self.set_bus_enabled(bus, on);
+            if self.arm_mode {
+                ui.label(
+                    RichText::new(
+                        "robot-arm-test-firmware: read-only arm analysis; PING is sent every 1 s.",
+                    )
+                    .color(palette.muted_text),
+                );
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Buses");
+                    let enabled = self.enabled;
+                    for bus in Bus::ALL {
+                        let mut on = enabled.contains(bus);
+                        let available = self.protocol_version >= 2 || bus == Bus::Can1;
+                        if ui
+                            .add_enabled(available, egui::Checkbox::new(&mut on, bus.key()))
+                            .changed()
+                        {
+                            self.set_bus_enabled(bus, on);
+                        }
                     }
-                }
-            });
+                });
+            }
         });
     }
 
@@ -913,91 +1026,277 @@ impl GuiApp {
             let bus = self.view_bus;
             let state = self.state(bus);
             let sample = state.latest.clone().unwrap_or_default();
-            let heard = if sample.running {
-                let period = if sample.count > 16 { 20 } else { 10 };
-                sample.rx / period
+            let mut values = sample_metrics(&sample);
+            values.push((
+                "Loop",
+                if state.closed_loop { "CLOSED" } else { "OPEN" }.to_string(),
+            ));
+            values.push((
+                "Open all",
+                format!(
+                    "{:.2} {}",
+                    state.open_all,
+                    if state.closed_loop { "" } else { "output" }
+                ),
+            ));
+            metrics_grid(ui, "metrics", &values);
+        });
+    }
+
+    fn arm_window(&mut self, ctx: &egui::Context) {
+        if !self.show_arm {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Robot arm analysis")
+            .open(&mut open)
+            .default_width(1180.0)
+            .default_height(760.0)
+            .resizable(true)
+            .show(ctx, |ui| self.arm_ui(ui));
+        self.show_arm = open;
+    }
+
+    fn arm_ui(&mut self, ui: &mut egui::Ui) {
+        let palette = theme::Palette::of(ui.visuals());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("robot-arm-test-firmware")
+                    .strong()
+                    .color(palette.primary_text),
+            );
+            ui.separator();
+            if self.link.is_some() && self.arm_mode {
+                ui.colored_label(palette.success, "connected");
+            } else if self.link.is_some() {
+                ui.colored_label(palette.warning, "not the arm firmware");
             } else {
-                0
-            };
-            let values = [
-                ("Bus load", format!("{:.1} %", sample.load as f32 / 10.0)),
-                (
-                    "Attempted",
-                    format!("{:.1} %", sample.attempt as f32 / 10.0),
-                ),
-                ("TX reject", sample.tx_fail.to_string()),
-                (
-                    "Session loss",
-                    format!("{:.3} %", sample.total_loss as f32 / 10.0),
-                ),
-                ("RX budget", sample.budget.to_string()),
-                ("Max period", format!("{} us", sample.dt_max_us)),
-                ("Max work", format!("{} us", sample.work_max_us)),
-                ("Overruns", sample.overruns.to_string()),
-                ("Telemetry drops", sample.telemetry_drop.to_string()),
-                ("Lost frames", sample.total_lost.to_string()),
-                ("Expected", sample.total_expected.to_string()),
-                ("TEC", sample.tec.to_string()),
-                ("REC", sample.rec.to_string()),
-                ("LEC", sample.lec.to_string()),
-                (
-                    "Bus off",
-                    if sample.bus_off { "YES" } else { "no" }.to_string(),
-                ),
-                (
-                    "Error passive",
-                    if sample.error_passive { "YES" } else { "no" }.to_string(),
-                ),
-                (
-                    "Error warning",
-                    if sample.error_warning { "YES" } else { "no" }.to_string(),
-                ),
-                ("RX frames/window", sample.rx.to_string()),
-                ("Motors heard", heard.to_string()),
-                ("Configured", sample.count.to_string()),
-                (
-                    "Running",
-                    if sample.running { "yes" } else { "no" }.to_string(),
-                ),
-                (
-                    "Loop",
-                    if state.closed_loop { "CLOSED" } else { "OPEN" }.to_string(),
-                ),
-                ("Config", format!("v{}", sample.config_version)),
-                (
-                    "Open all",
-                    format!(
-                        "{:.2} {}",
-                        state.open_all,
-                        if state.closed_loop { "" } else { "output" }
-                    ),
-                ),
-            ];
-            let palette = theme::Palette::of(ui.visuals());
-            let columns = if ui.available_width() >= 1100.0 { 6 } else { 4 };
-            egui::Grid::new(("metrics", columns))
-                .num_columns(columns * 2)
-                .spacing([18.0, 4.0])
-                .show(ui, |ui| {
-                    for (index, (label, value)) in values.iter().enumerate() {
-                        ui.label(RichText::new(*label).size(13.0).color(palette.muted_text));
-                        let color = if (*label == "Bus off" || *label == "Error passive")
-                            && value.starts_with("YES")
-                        {
-                            palette.error
-                        } else {
-                            palette.primary_text
-                        };
-                        ui.label(RichText::new(value).monospace().size(13.0).color(color));
-                        if (index + 1).is_multiple_of(columns) {
-                            ui.end_row();
-                        }
-                    }
-                    if !values.len().is_multiple_of(columns) {
-                        ui.end_row();
+                ui.colored_label(palette.muted_text, "not connected");
+            }
+            ui.separator();
+            ui.label(
+                RichText::new("3x DM6248P, 3x DM4340, DM4310, 2x DM3507 (CAN2, MIT position)")
+                    .color(palette.muted_text),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            if let Some(at) = self.arm.last_sample {
+                ui.label(
+                    RichText::new(format!("$S {} ms ago", at.elapsed().as_millis()))
+                        .color(palette.muted_text),
+                );
+            } else {
+                ui.label(RichText::new("waiting for $S telemetry").color(palette.muted_text));
+            }
+            if let Some(at) = self.arm.last_position {
+                let seq = self
+                    .arm
+                    .position
+                    .as_ref()
+                    .map_or(0, |position| position.seq);
+                ui.label(
+                    RichText::new(format!("$P seq {seq}, {} ms ago", at.elapsed().as_millis()))
+                        .color(palette.muted_text),
+                );
+            } else {
+                ui.label(RichText::new("waiting for $P telemetry").color(palette.muted_text));
+            }
+            ui.separator();
+            ui.label(
+                RichText::new("read-only monitor; PING is sent every 1 s")
+                    .color(palette.muted_text),
+            );
+        });
+        ui.add_space(4.0);
+
+        let sample = self.arm.latest.clone().unwrap_or_default();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                theme::section(ui, "CAN2 bus status (from $S)", |ui| {
+                    if self.arm.latest.is_some() {
+                        metrics_grid(ui, "arm_metrics", &sample_metrics(&sample));
+                    } else {
+                        ui.label(RichText::new("no $S sample yet").color(palette.muted_text));
                     }
                 });
-        });
+
+                theme::section(ui, "Joint state", |ui| {
+                    if let Some(latest) = &self.arm.latest
+                        && latest.count != ARM_MODELS.len()
+                    {
+                        ui.colored_label(
+                            palette.warning,
+                            format!(
+                                "firmware reports {} motor(s); the arm table has {}",
+                                latest.count,
+                                ARM_MODELS.len()
+                            ),
+                        );
+                    }
+                    if let Some(position) = &self.arm.position
+                        && position.angles.len() != ARM_MODELS.len()
+                    {
+                        ui.colored_label(
+                            palette.warning,
+                            format!(
+                                "position telemetry has {} joint(s); expected {}",
+                                position.angles.len(),
+                                ARM_MODELS.len()
+                            ),
+                        );
+                    }
+                    let position = self.arm.position.as_ref();
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        egui::Grid::new("arm_joint_table")
+                            .num_columns(15)
+                            .striped(true)
+                            .spacing([10.0, 3.0])
+                            .show(ui, |ui| {
+                                for heading in [
+                                    "#",
+                                    "CAN ID",
+                                    "Model",
+                                    "Target rad",
+                                    "Angle rad",
+                                    "Error rad",
+                                    "Speed rpm",
+                                    "Torque Nm",
+                                    "Current A",
+                                    "Temp C",
+                                    "Age ms",
+                                    "Loss %",
+                                    "Acc %",
+                                    "MAE rpm",
+                                    "State",
+                                ] {
+                                    ui.label(
+                                        RichText::new(heading)
+                                            .strong()
+                                            .size(12.0)
+                                            .color(palette.primary_text),
+                                    );
+                                }
+                                ui.end_row();
+                                for (index, (can_id, model)) in ARM_MODELS.iter().enumerate() {
+                                    let motor =
+                                        sample.motors.get(index).copied().unwrap_or_default();
+                                    let target = position
+                                        .and_then(|position| position.targets.get(index))
+                                        .copied();
+                                    let angle = position
+                                        .and_then(|position| position.angles.get(index))
+                                        .copied();
+                                    let text = |value: String| {
+                                        RichText::new(value)
+                                            .monospace()
+                                            .size(12.0)
+                                            .color(palette.secondary_text)
+                                    };
+                                    ui.label(text(format!("{}", index + 1)));
+                                    ui.label(text(format!("{can_id}")));
+                                    ui.label(text(model.info().key.to_string()));
+                                    ui.label(text(format_angle(target)));
+                                    ui.label(text(format_angle(angle)));
+                                    let error = match (target, angle) {
+                                        (Some(target), Some(angle))
+                                            if target.is_finite() && angle.is_finite() =>
+                                        {
+                                            format!("{:+.4}", target - angle)
+                                        }
+                                        _ => "--".into(),
+                                    };
+                                    ui.label(text(error));
+                                    ui.label(text(format!("{:.1}", motor.actual)));
+                                    ui.label(text(format!("{:.2}", motor.torque)));
+                                    ui.label(text(format!("{:.2}", motor.current)));
+                                    ui.label(text(format!("{}", motor.temp)));
+                                    let age = if sample.running && motor.age != u16::MAX {
+                                        format!("{}", motor.age)
+                                    } else {
+                                        "--".into()
+                                    };
+                                    let age_color = if motor.age > 50 {
+                                        palette.warning
+                                    } else {
+                                        palette.secondary_text
+                                    };
+                                    ui.label(text(age).color(age_color));
+                                    let loss = motor.loss as f32 / 10.0;
+                                    ui.label(text(format!("{loss:.1}")).color(if loss > 0.0 {
+                                        palette.warning
+                                    } else {
+                                        palette.secondary_text
+                                    }));
+                                    ui.label(text(format!("{:.0}", motor.accuracy as f32 / 10.0)));
+                                    ui.label(text(format!("{:.1}", motor.mae)));
+                                    ui.label(text(format!("{}", motor.state)));
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                });
+
+                theme::section(ui, "Joint angles (last 30 s)", |ui| {
+                    let palette = theme::Palette::of(ui.visuals());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("solid: measured angle; dashed: target")
+                                .color(palette.muted_text),
+                        );
+                        ui.checkbox(&mut self.arm_show_targets, "Show targets");
+                    });
+                    let show_targets = self.arm_show_targets;
+                    let history = &self.arm.history;
+                    let end = history
+                        .latest_time()
+                        .map_or(HISTORY_SECONDS, |t| t.max(HISTORY_SECONDS));
+                    let start = end - HISTORY_SECONDS;
+                    Plot::new("arm_angles")
+                        .legend(Legend::default())
+                        .height(240.0)
+                        .allow_drag([false, true])
+                        .allow_zoom([false, true])
+                        .allow_scroll([false, true])
+                        .allow_axis_zoom_drag([false, true])
+                        .allow_boxed_zoom(false)
+                        .show(ui, |plot_ui| {
+                            plot_ui.set_plot_bounds_x(start..=end);
+                            for (index, (_, model)) in ARM_MODELS.iter().enumerate() {
+                                let color = palette.series[index % palette.series.len()];
+                                if let Some(series) = history.angles.get(index)
+                                    && series.len() >= 2
+                                {
+                                    let stride = (series.len() / 1_000).max(1);
+                                    let points: Vec<[f64; 2]> =
+                                        series.iter().step_by(stride).copied().collect();
+                                    plot_ui.line(
+                                        Line::new(
+                                            format!("j{} {}", index + 1, model.info().key),
+                                            points,
+                                        )
+                                        .color(color)
+                                        .width(1.5),
+                                    );
+                                }
+                                if show_targets
+                                    && let Some(series) = history.targets.get(index)
+                                    && series.len() >= 2
+                                {
+                                    let stride = (series.len() / 1_000).max(1);
+                                    let points: Vec<[f64; 2]> =
+                                        series.iter().step_by(stride).copied().collect();
+                                    plot_ui.line(
+                                        Line::new(format!("j{} target", index + 1), points)
+                                            .color(color)
+                                            .style(LineStyle::dashed_dense())
+                                            .width(1.0),
+                                    );
+                                }
+                            }
+                        });
+                });
+            });
     }
 
     fn plot_ui(&mut self, ui: &mut egui::Ui) {
@@ -1183,6 +1482,28 @@ impl GuiApp {
             self.log_ui(ui);
         }
         toggled
+    }
+
+    fn log_panel(&mut self, ui: &mut egui::Ui, palette: &theme::Palette) {
+        let mut log_open = self.log_open;
+        let toggled = egui::Panel::show_switched(
+            ui,
+            &mut log_open,
+            egui::Panel::bottom("log_collapsed")
+                .exact_size(32.0)
+                .frame(theme::panel_frame(palette, 4)),
+            egui::Panel::bottom("log_expanded")
+                .resizable(true)
+                .default_size(110.0)
+                .min_size(64.0)
+                .frame(theme::panel_frame(palette, 4)),
+            |ui, expanded| self.log_panel_ui(ui, expanded),
+        )
+        .inner;
+        if toggled {
+            log_open = !log_open;
+        }
+        self.log_open = log_open;
     }
 
     fn motors_window(&mut self, ctx: &egui::Context) {
@@ -1625,14 +1946,35 @@ impl eframe::App for GuiApp {
         self.simulate();
         self.poll_serial();
         self.heartbeat();
-        self.motors_window(&ctx);
-        self.custom_window(&ctx);
+        if !self.arm_mode {
+            self.motors_window(&ctx);
+            self.custom_window(&ctx);
+        }
+        self.arm_window(&ctx);
 
         let palette = theme::Palette::of(ui.visuals());
         egui::Panel::top("connection")
             .show_separator_line(false)
             .frame(theme::panel_frame(&palette, 6))
             .show(ui, |ui| self.connection_ui(ui));
+
+        if self.arm_mode {
+            self.log_panel(ui, &palette);
+            let palette = theme::Palette::of(ui.visuals());
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label(
+                    RichText::new(if self.show_arm {
+                        "Robot arm analysis is open in its own window."
+                    } else {
+                        "Robot arm analysis is closed; press Arm analysis to reopen it."
+                    })
+                    .color(palette.muted_text),
+                );
+            });
+            ctx.request_repaint_after(Duration::from_millis(30));
+            return;
+        }
+
         egui::Panel::top("controls")
             .show_separator_line(false)
             .frame(theme::panel_frame(&palette, 4))
@@ -1641,26 +1983,7 @@ impl eframe::App for GuiApp {
             .show_separator_line(false)
             .frame(theme::panel_frame(&palette, 4))
             .show(ui, |ui| self.metrics_ui(ui));
-
-        let mut log_open = self.log_open;
-        let toggled = egui::Panel::show_switched(
-            ui,
-            &mut log_open,
-            egui::Panel::bottom("log_collapsed")
-                .exact_size(32.0)
-                .frame(theme::panel_frame(&palette, 4)),
-            egui::Panel::bottom("log_expanded")
-                .resizable(true)
-                .default_size(110.0)
-                .min_size(64.0)
-                .frame(theme::panel_frame(&palette, 4)),
-            |ui, expanded| self.log_panel_ui(ui, expanded),
-        )
-        .inner;
-        if toggled {
-            log_open = !log_open;
-        }
-        self.log_open = log_open;
+        self.log_panel(ui, &palette);
 
         let max_width = (ui.available_width() - 360.0).max(340.0);
         egui::Panel::right("live_motors")
@@ -1685,6 +2008,91 @@ impl Drop for GuiApp {
             self.send("STOP");
             self.link = None;
         }
+    }
+}
+
+fn sample_metrics(sample: &Sample) -> Vec<(&'static str, String)> {
+    let heard = if sample.running {
+        let period = if sample.count > 16 { 20 } else { 10 };
+        sample.rx / period
+    } else {
+        0
+    };
+    vec![
+        ("Bus load", format!("{:.1} %", sample.load as f32 / 10.0)),
+        (
+            "Attempted",
+            format!("{:.1} %", sample.attempt as f32 / 10.0),
+        ),
+        ("TX reject", sample.tx_fail.to_string()),
+        (
+            "Session loss",
+            format!("{:.3} %", sample.total_loss as f32 / 10.0),
+        ),
+        ("RX budget", sample.budget.to_string()),
+        ("Max period", format!("{} us", sample.dt_max_us)),
+        ("Max work", format!("{} us", sample.work_max_us)),
+        ("Overruns", sample.overruns.to_string()),
+        ("Telemetry drops", sample.telemetry_drop.to_string()),
+        ("Lost frames", sample.total_lost.to_string()),
+        ("Expected", sample.total_expected.to_string()),
+        ("TEC", sample.tec.to_string()),
+        ("REC", sample.rec.to_string()),
+        ("LEC", sample.lec.to_string()),
+        (
+            "Bus off",
+            if sample.bus_off { "YES" } else { "no" }.to_string(),
+        ),
+        (
+            "Error passive",
+            if sample.error_passive { "YES" } else { "no" }.to_string(),
+        ),
+        (
+            "Error warning",
+            if sample.error_warning { "YES" } else { "no" }.to_string(),
+        ),
+        ("RX frames/window", sample.rx.to_string()),
+        ("Motors heard", heard.to_string()),
+        ("Configured", sample.count.to_string()),
+        (
+            "Running",
+            if sample.running { "yes" } else { "no" }.to_string(),
+        ),
+        ("Config", format!("v{}", sample.config_version)),
+    ]
+}
+
+fn metrics_grid(ui: &mut egui::Ui, id: &str, values: &[(&str, String)]) {
+    let palette = theme::Palette::of(ui.visuals());
+    let columns = if ui.available_width() >= 1100.0 { 6 } else { 4 };
+    egui::Grid::new(id)
+        .num_columns(columns * 2)
+        .spacing([18.0, 4.0])
+        .show(ui, |ui| {
+            for (index, (label, value)) in values.iter().enumerate() {
+                ui.label(RichText::new(*label).size(13.0).color(palette.muted_text));
+                let color = if (*label == "Bus off" || *label == "Error passive")
+                    && value.starts_with("YES")
+                {
+                    palette.error
+                } else {
+                    palette.primary_text
+                };
+                ui.label(RichText::new(value).monospace().size(13.0).color(color));
+                if (index + 1).is_multiple_of(columns) {
+                    ui.end_row();
+                }
+            }
+            if !values.len().is_multiple_of(columns) {
+                ui.end_row();
+            }
+        });
+}
+
+fn format_angle(value: Option<f32>) -> String {
+    match value {
+        Some(value) if value.is_finite() => format!("{value:.4}"),
+        _ => "--".into(),
     }
 }
 

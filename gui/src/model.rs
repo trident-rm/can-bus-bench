@@ -400,6 +400,54 @@ impl Sample {
     }
 }
 
+/// One `$P` line from the dedicated arm firmware: target and measured angle per joint in
+/// radians. A joint without feedback reports `NaN`.
+#[derive(Clone, Default)]
+pub struct PositionSample {
+    pub seq: u32,
+    pub t_ms: u64,
+    pub targets: Vec<f32>,
+    pub angles: Vec<f32>,
+}
+
+impl PositionSample {
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let fields: Vec<&str> = line.split(',').collect();
+        if fields.len() < 4 || fields[0] != "$P" {
+            return Err("not a $P sample".into());
+        }
+        let seq = fields[1]
+            .parse::<u32>()
+            .map_err(|_| format!("bad position sequence {:?}", fields[1]))?;
+        let t_ms = fields[2]
+            .parse::<u64>()
+            .map_err(|_| format!("bad position time {:?}", fields[2]))?;
+        let count = fields[3]
+            .parse::<usize>()
+            .map_err(|_| format!("bad position count {:?}", fields[3]))?;
+        if fields.len() != 4 + count * 2 {
+            return Err(format!(
+                "position sample has {} fields, expected {}",
+                fields.len(),
+                4 + count * 2
+            ));
+        }
+        let mut targets = Vec::with_capacity(count);
+        let mut angles = Vec::with_capacity(count);
+        let (pairs, _) = fields[4..].as_chunks::<2>();
+        for pair in pairs {
+            targets.push(parse_f32(pair[0])?);
+            angles.push(parse_f32(pair[1])?);
+        }
+        Ok(Self {
+            seq,
+            t_ms,
+            targets,
+            angles,
+        })
+    }
+}
+
 /// Width of the speed plot's rolling window, in seconds.
 pub const HISTORY_SECONDS: f64 = 30.0;
 
@@ -454,6 +502,56 @@ impl History {
     pub fn clear(&mut self) {
         self.motors.clear();
         self.target.clear();
+    }
+}
+
+/// Rolling per-joint angle history for the arm window, filled from `$P` lines.
+pub struct ArmHistory {
+    pub angles: Vec<VecDeque<[f64; 2]>>,
+    pub targets: Vec<VecDeque<[f64; 2]>>,
+    latest_time: Option<f64>,
+}
+
+impl ArmHistory {
+    pub fn new(joints: usize) -> Self {
+        Self {
+            angles: vec![VecDeque::new(); joints],
+            targets: vec![VecDeque::new(); joints],
+            latest_time: None,
+        }
+    }
+
+    pub fn push(&mut self, sample: &PositionSample) {
+        let t = sample.t_ms as f64 / 1000.0;
+        for (index, series) in self.angles.iter_mut().enumerate() {
+            if let Some(&angle) = sample.angles.get(index)
+                && angle.is_finite()
+            {
+                push_point(series, t, angle as f64);
+            }
+        }
+        for (index, series) in self.targets.iter_mut().enumerate() {
+            if let Some(&target) = sample.targets.get(index)
+                && target.is_finite()
+            {
+                push_point(series, t, target as f64);
+            }
+        }
+        self.latest_time = Some(t);
+    }
+
+    pub fn latest_time(&self) -> Option<f64> {
+        self.latest_time
+    }
+}
+
+fn push_point(series: &mut VecDeque<[f64; 2]>, t: f64, value: f64) {
+    series.push_back([t, value]);
+    while series
+        .front()
+        .is_some_and(|point| point[0] < t - HISTORY_SECONDS)
+    {
+        series.pop_front();
     }
 }
 
@@ -1010,6 +1108,18 @@ mod tests {
         let mut dm = MotorEntry::new(Model::Dm6248P, 0x600);
         dm.set_mode(ControlMode::Velocity);
         assert_eq!(dm.can_id, 0x5FF);
+    }
+
+    #[test]
+    fn a_position_line_parses_angles_and_missing_values() {
+        let sample = PositionSample::parse("$P,7,1234,2,0.1000,0.0999,NaN,0.2000")
+            .expect("the arm position line parses");
+        assert_eq!(sample.seq, 7);
+        assert_eq!(sample.t_ms, 1234);
+        assert_eq!(sample.targets.len(), 2);
+        assert!((sample.angles[1] - 0.2).abs() < 1e-6);
+        assert!(sample.targets[1].is_nan());
+        assert!(PositionSample::parse("$P,7,1234,2,0.1000").is_err());
     }
 
     #[test]

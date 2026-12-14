@@ -106,9 +106,11 @@ impl Drop for SerialLink {
 }
 
 /// The USB identity the DM-MC-02 firmware presents. Keep this in step with `device_config` in
-/// `firmware/src/main.rs`.
+/// both firmware entry points.
 pub const BOARD_VID: u16 = 0xC0DE;
 pub const BOARD_PID: u16 = 0xCAFE;
+/// The arm image shares the board VID/PID and is told apart by its product string.
+pub const ARM_PRODUCT: &str = "Robot arm test platform";
 
 pub fn list_ports() -> Vec<String> {
     let mut ports: Vec<String> = serialport::available_ports()
@@ -130,5 +132,22 @@ pub fn board_port() -> Option<String> {
                 Some(port.port_name)
             }
             _ => None,
+        })
+}
+
+/// Whether `port` is the dedicated arm image, matched by its USB product string.
+pub fn is_arm_port(port: &str) -> bool {
+    serialport::available_ports()
+        .unwrap_or_default()
+        .into_iter()
+        .any(|info| {
+            info.port_name == port
+                && matches!(
+                    info.port_type,
+                    SerialPortType::UsbPort(usb)
+                        if usb.vid == BOARD_VID
+                            && usb.pid == BOARD_PID
+                            && usb.product.as_deref() == Some(ARM_PRODUCT)
+                )
         })
 }
