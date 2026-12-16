@@ -67,3 +67,22 @@ fn bus_off_and_clear_in_the_stop_tick_keep_the_bus_active() {
     assert!(sessions.active(Bus::Can1, 599_999));
     assert!(!sessions.active(Bus::Can1, 600_000));
 }
+
+#[test]
+fn check_reports_all_enabled_buses_without_starting_them() {
+    let mut sessions = sessions();
+    let mut out = TextBuf::new();
+    sessions.set_enabled(Bus::Can3, true, 2_000);
+    sessions.stop_all(3_000);
+    console::handle_line(&mut sessions, "CHECK 7", 4_000, &mut out);
+    assert_eq!(out.as_str(), Some("$R,check,7,5,2,2,0,0,0,1\n"));
+    sessions.receive(Bus::Can1, &Frame::from_array(0x205, [0; 8]), 503_000);
+    console::handle_line(&mut sessions, "CHECK 8", 503_000, &mut out);
+    assert_eq!(out.as_str(), Some("$R,check,8,5,2,2,0,0,0,1\n"));
+    sessions.receive(Bus::Can1, &Frame::from_array(0x206, [0; 8]), 503_000);
+    console::handle_line(&mut sessions, "CHECK 9", 503_000, &mut out);
+    assert_eq!(out.as_str(), Some("$R,check,9,5,2,2,1,0,0,1\n"));
+    assert!(!sessions.app(Bus::Can1).running());
+    console::handle_line(&mut sessions, "CHECK 10", 703_001, &mut out);
+    assert_eq!(out.as_str(), Some("$R,check,10,5,2,2,0,0,0,1\n"));
+}

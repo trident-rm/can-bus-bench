@@ -34,6 +34,15 @@ pub fn handle_line(sessions: &mut Sessions, line: &str, now_us: u64, out: &mut T
         let _ = writeln!(out, "$R,pong,{}", now_us / 1000);
     } else if command.eq_ignore_ascii_case("CAPS") {
         caps(out);
+    } else if command.eq_ignore_ascii_case("CHECK") {
+        let id = words.next().and_then(|word| word.parse::<u32>().ok());
+        match (scoped, id, words.next()) {
+            (None, Some(id), None) => check(sessions, id, now_us, out),
+            _ => notice(
+                out,
+                "CHECK needs a request ID and applies to all enabled buses",
+            ),
+        }
     } else if command.eq_ignore_ascii_case("STATUS") {
         status(
             sessions,
@@ -90,7 +99,7 @@ pub fn handle_line(sessions: &mut Sessions, line: &str, now_us: u64, out: &mut T
 fn help(out: &mut TextBuf<BUFFER>) {
     notice(
         out,
-        "commands: CAPS STATUS BUS n ON|OFF | [CANn] CFG CLEAR | [CANn] CFG ADD model mode id \
+        "commands: CAPS STATUS CHECK id BUS n ON|OFF | [CANn] CFG CLEAR | [CANn] CFG ADD model mode id \
          master limit kp ki kd p_max v_max t_max [custom-hex] | [CANn] CFG END | [CANn] TARGET \
          [slot] rpm | [CANn] OPEN ALL|slot value | [CANn] LOOP CLOSED|OPEN value | [CANn] PID \
          slot kp ki kd | [CANn] MIT slot kp kd | START STOP ZERO CLEAR PING",
@@ -106,6 +115,23 @@ fn caps(out: &mut TextBuf<BUFFER>) {
             bus.number(),
             bus.kind().key(),
             bus.slots()
+        );
+    }
+    let _ = writeln!(out);
+}
+
+fn check(sessions: &mut Sessions, id: u32, now_us: u64, out: &mut TextBuf<BUFFER>) {
+    let enabled = sessions.enabled();
+    let _ = write!(out, "$R,check,{id},{}", enabled.bits());
+    for bus in enabled.iter() {
+        let app = sessions.app(bus);
+        let ready = app.count() == 0 || app.start_check(now_us).is_ok();
+        let _ = write!(
+            out,
+            ",{},{},{}",
+            app.config_version(),
+            app.count(),
+            u8::from(ready)
         );
     }
     let _ = writeln!(out);

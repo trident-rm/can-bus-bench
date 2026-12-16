@@ -122,6 +122,7 @@ CAN1. Slot indices are per bus and zero based.
 |---|---|
 | `CAPS` | `$R,caps,2,3,1,CLASSIC,64,2,FD,32,3,FD,32` |
 | `STATUS` | one line per bus, or one bus with a `CANn` prefix |
+| `CHECK <request_id>` | read-only start check for every enabled bus, with a decimal u32 request ID |
 | `BUS <n\|CANn\|ALL> ON\|OFF` | enable or disable a bus; no argument queries all |
 | `[CANn] CFG CLEAR` | empty that bus's motor list; refused while running |
 | `[CANn] CFG ADD <model> <mode> <can_id> <master_id> <limit> <kp> <ki> <kd> <p_max> <v_max> <t_max> [hex]` | append one motor; refused while running |
@@ -133,6 +134,17 @@ CAN1. Slot indices are per bus and zero based.
 | `[CANn] MIT <slot> <kp> <kd>` | MIT position/damping gains |
 | `START` `STOP` `ZERO` `CLEAR` | test control over every enabled bus |
 | `PING` `HELP` | liveness and help |
+
+The GUI waits for `$R,cfg,<bus>,<version>` after `CFG CLEAR` and `$R,add,<bus>,<slot>,<model>`
+after each `CFG ADD`. Each successful addition increments the clear version by one modulo 2³².
+`CFG END` must report this final version and the requested count. Each reply has a 2 s deadline.
+
+Before sending `START`, the GUI polls `CHECK` at most once per 100 ms for up to 5 s. The reply is
+`$R,check,<request_id>,<mask>,<version>,<count>,<ready>,...`. Bits 0–2 enable CAN1–CAN3.
+Each enabled bus contributes one triple in bus order. Empty buses report 1 for ready. Other buses
+report 1 only when stopped, outside the disable window and with feedback from every motor within
+200 ms. The GUI verifies the request ID, mask, versions and counts. A timeout, error, disconnect
+or configuration edit cancels the pending start. The firmware checks readiness again on `START`.
 
 CAN2/CAN3 accept only the DAMIAO DM3507, DM4310, DM4310P, DM4340, DM4340P, DM6248P, DM8009 and
 DM8009P in MIT, position-velocity, velocity and force-position; DJI, LingKong, custom and the shared

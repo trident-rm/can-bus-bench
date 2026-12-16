@@ -155,6 +155,10 @@ button.
    `profiles/`.
 7. A test that runs while connected writes `logs/can-bus_<epoch>.csv`, one row per telemetry line.
 
+The GUI requires bench firmware with `CHECK` support. It verifies configuration replies before
+sending `START` and waits up to 5 s for all enabled buses to be ready. A failed configuration,
+timeout or disconnect cancels the request. Press `START` again after resolving the issue.
+
 The firmware starts only when every configured motor has replied within 200 ms. While running, it
 stops on three seconds without a host command, 100 ms without any feedback, or the host
 disconnecting. A motor whose feedback is missing is commanded to zero; position and hybrid modes

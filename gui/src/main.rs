@@ -6,6 +6,7 @@
 // the console in debug builds leaves backtraces and stderr visible under `cargo run`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod config;
 mod model;
 mod serial;
 mod theme;
@@ -13,6 +14,7 @@ mod theme;
 use can_bus_core::catalog::{ControlMode, Family, Model};
 use can_bus_core::protocol::custom::{CustomSpec, Endian, FieldKind, FieldType, Quantity};
 use can_bus_core::{Bus, BusMask};
+use config::{Action, Config};
 use eframe::egui::{self, RichText};
 use egui_plot::{Legend, Line, LineStyle, Plot};
 use model::{
@@ -85,7 +87,7 @@ struct BusState {
     last_sample: Option<Instant>,
     history: History,
     config_dirty: bool,
-    pending_config: Option<usize>,
+    confirmed_version: Option<u32>,
     mismatch_warned: bool,
 }
 
@@ -102,7 +104,7 @@ impl BusState {
             last_sample: None,
             history: History::default(),
             config_dirty,
-            pending_config: None,
+            confirmed_version: None,
             mismatch_warned: false,
         }
     }
@@ -121,6 +123,8 @@ struct GuiApp {
     view_bus: Bus,
     setup_bus: Bus,
     protocol_version: u32,
+    config: Option<Config>,
+    check_id: u32,
     csv: Option<CsvLog>,
     csv_path: Option<PathBuf>,
     show_motors: bool,
@@ -142,7 +146,10 @@ impl GuiApp {
     fn new(cc: &eframe::CreationContext<'_>, setup: bool, sim: bool) -> Self {
         theme::install(&cc.egui_ctx);
 
-        let ports = list_ports();
+        Self::with_ports(list_ports(), setup, sim)
+    }
+
+    fn with_ports(ports: Vec<String>, setup: bool, sim: bool) -> Self {
         let port = preferred_port(&ports);
         let mut app = Self {
             ports,
@@ -161,6 +168,8 @@ impl GuiApp {
             view_bus: Bus::Can1,
             setup_bus: Bus::Can1,
             protocol_version: 2,
+            config: None,
+            check_id: 0,
             csv: None,
             csv_path: None,
             show_motors: setup,
@@ -215,10 +224,12 @@ impl GuiApp {
     }
 
     fn send_bus(&mut self, bus: Bus, line: &str) {
+        self.cancel_config("runtime settings changed");
         self.send(&format!("{}{line}", model::bus_prefix(bus)));
     }
 
     fn set_bus_enabled(&mut self, bus: Bus, enabled: bool) {
+        self.cancel_config("enabled buses changed");
         self.enabled.set(bus, enabled);
         if self.link.is_some() {
             self.send(&format!(
@@ -283,6 +294,8 @@ impl GuiApp {
         }
         match SerialLink::open(&self.port) {
             Ok(link) => {
+                self.config = None;
+                self.protocol_version = 2;
                 self.link = Some(link);
                 self.arm_mode = is_arm_port(&self.port);
                 self.arm = ArmState::new();
@@ -292,7 +305,7 @@ impl GuiApp {
                 self.log(format!("opened {}", self.port));
                 for state in &mut self.buses {
                     state.mismatch_warned = false;
-                    state.pending_config = None;
+                    state.confirmed_version = None;
                 }
                 self.send("CAPS");
                 self.send("STATUS");
@@ -306,7 +319,7 @@ impl GuiApp {
                 // the motor list and select the buses this window uses.
                 self.send("STOP");
                 self.send_bus_mask();
-                self.apply_config(true);
+                self.request_config(false);
             }
             Err(error) => {
                 self.status = "open failed".into();
@@ -316,13 +329,14 @@ impl GuiApp {
     }
 
     fn disconnect(&mut self) {
+        self.cancel_config("serial port closed");
         if self.link.is_some() && self.buses.iter().any(|state| state.running) {
             self.send("STOP");
         }
         self.link = None;
         for state in &mut self.buses {
             state.running = false;
-            state.pending_config = None;
+            state.confirmed_version = None;
         }
         self.status = "disconnected".into();
         self.csv = None;
@@ -345,12 +359,15 @@ impl GuiApp {
         let result = self.link.as_ref().map(|link| link.send(line));
         match result {
             Some(Ok(())) => {}
-            Some(Err(error)) => self.log(format!("write failed: {error}")),
+            Some(Err(error)) => {
+                self.cancel_config("serial write failed");
+                self.log(format!("write failed: {error}"));
+            }
             None => self.log(format!("not connected: {line}")),
         }
     }
 
-    fn send_runtime(&mut self, bus: Bus) {
+    fn runtime_lines(&self, bus: Bus) -> Vec<String> {
         let state = self.state(bus);
         let mut lines = Vec::with_capacity(state.motors.len() * 4 + 1);
         for (index, entry) in state.motors.iter().enumerate() {
@@ -370,9 +387,10 @@ impl GuiApp {
         } else {
             lines.push(format!("LOOP OPEN {:.3}", state.open_all));
         }
-        for line in lines {
-            self.send_bus(bus, &line);
-        }
+        lines
+            .into_iter()
+            .map(|line| format!("{}{line}", model::bus_prefix(bus)))
+            .collect()
     }
 
     fn send_targets(&mut self, bus: Bus) {
@@ -389,7 +407,7 @@ impl GuiApp {
     }
 
     fn heartbeat(&mut self) {
-        if self.last_heartbeat.elapsed() < HEARTBEAT_PERIOD {
+        if self.config.is_some() || self.last_heartbeat.elapsed() < HEARTBEAT_PERIOD {
             return;
         }
         self.last_heartbeat = Instant::now();
@@ -417,89 +435,118 @@ impl GuiApp {
         }
     }
 
-    fn apply_config(&mut self, quiet: bool) {
-        let buses: Vec<Bus> = self.enabled.iter().collect();
-        if buses.is_empty() {
-            if !quiet {
-                self.log("select at least one bus");
+    fn cancel_config(&mut self, reason: &str) {
+        if let Some(config) = self.config.take() {
+            for bus in config.enabled.iter() {
+                let state = self.state_mut(bus);
+                state.config_dirty = true;
+                state.confirmed_version = None;
             }
-            return;
-        }
-        for bus in &buses {
-            let state = self.state(*bus);
-            if state.running {
-                self.log(format!(
-                    "stop {} before applying a new motor list",
-                    bus.key()
-                ));
-                return;
-            }
-            if let Err(error) = model::validate_entries(*bus, &state.motors) {
-                self.log(format!("{} configuration rejected: {error}", bus.key()));
-                return;
-            }
-        }
-        if self.link.is_none() {
-            for bus in &buses {
-                self.state_mut(*bus).config_dirty = true;
-            }
-            if !quiet {
-                self.log("not connected; the motor list is kept for the next Connect");
-            }
-            return;
-        }
-        for bus in buses {
-            let lines: Vec<String> = self
-                .state(bus)
-                .motors
-                .iter()
-                .map(|entry| entry.wire_line(bus))
-                .collect();
-            let count = self.state(bus).motors.len();
-            self.send_bus(bus, "CFG CLEAR");
-            for line in lines {
-                self.send(&line);
-            }
-            self.send_bus(bus, "CFG END");
-            let state = self.state_mut(bus);
-            state.pending_config = Some(count);
-            state.mismatch_warned = false;
-            self.send_runtime(bus);
-            if !quiet {
-                self.log(format!("{}: sent {count} motor(s)", bus.key()));
-            }
+            let request = if config.start {
+                "START"
+            } else {
+                "configuration"
+            };
+            self.log(format!("{request} cancelled: {reason}"));
         }
     }
 
-    fn start(&mut self) {
-        let buses: Vec<Bus> = self.enabled.iter().collect();
-        if buses.iter().all(|bus| self.state(*bus).motors.is_empty()) {
+    fn request_config(&mut self, start: bool) {
+        if self.link.is_none() || self.arm_mode || self.sim {
+            self.log("connect to the bench before applying a configuration");
+            return;
+        }
+        if self.enabled == BusMask::NONE {
+            self.log("select at least one bus");
+            return;
+        }
+        if start
+            && self
+                .enabled
+                .iter()
+                .all(|bus| self.state(bus).motors.is_empty())
+        {
             self.log("add at least one motor on an enabled bus");
             return;
         }
-        for bus in &buses {
-            if let Err(error) = model::validate_entries(*bus, &self.state(*bus).motors) {
+        if let Some(config) = &mut self.config {
+            if start {
+                config.start = true;
+            }
+            return;
+        }
+        let mut config = Config::new(self.enabled, start, Instant::now());
+        for bus in self.enabled.iter() {
+            let state = self.state(bus);
+            if state.running {
+                self.log(format!("stop {} first", bus.key()));
+                return;
+            }
+            if let Err(error) = model::validate_entries(bus, &state.motors) {
                 self.log(format!("{} configuration rejected: {error}", bus.key()));
                 return;
             }
+            let version = if start && !state.config_dirty {
+                state.confirmed_version
+            } else {
+                None
+            };
+            config.add_bus(bus, &state.motors, version);
+            config.runtime.extend(self.runtime_lines(bus));
         }
-        if buses.iter().any(|bus| self.state(*bus).config_dirty) {
-            self.apply_config(true);
-            let unconfirmed = buses.iter().any(|bus| {
-                let state = self.state(*bus);
-                state.config_dirty && state.pending_config.is_none()
-            });
-            if unconfirmed {
-                return;
+        for bus in self.enabled.iter() {
+            let state = self.state_mut(bus);
+            state.config_dirty = false;
+            state.confirmed_version = None;
+            state.mismatch_warned = false;
+        }
+        self.config = Some(config);
+    }
+
+    fn advance_config(&mut self) {
+        let Some(config) = &self.config else { return };
+        if self.link.is_none() || self.arm_mode || self.protocol_version < 2 {
+            self.cancel_config("requires a connected multi-bus bench");
+            return;
+        }
+        if config.enabled != self.enabled
+            || self.enabled.iter().any(|bus| self.state(bus).config_dirty)
+        {
+            self.cancel_config("motor list changed");
+            return;
+        }
+        let Some(config) = &mut self.config else {
+            return;
+        };
+        match config.advance(Instant::now(), &mut self.check_id) {
+            Err(reason) => self.cancel_config(reason),
+            Ok(None) => {}
+            Ok(Some(Action::Send(line))) => self.send(&line),
+            Ok(Some(Action::Runtime(lines))) => {
+                for line in lines {
+                    self.send(&line);
+                    if self.config.is_none() {
+                        break;
+                    }
+                }
+            }
+            Ok(Some(action @ (Action::Complete | Action::Start))) => {
+                let versions = config.versions;
+                self.config = None;
+                for bus in self.enabled.iter() {
+                    self.state_mut(bus).confirmed_version = Some(versions[bus.index()]);
+                }
+                if matches!(action, Action::Start) {
+                    self.send("START");
+                } else {
+                    self.log("configuration confirmed");
+                }
             }
         }
-        for bus in buses {
-            self.send_runtime(bus);
-        }
-        self.send("START");
     }
 
     fn stop(&mut self) {
+        self.cancel_config("STOP");
         self.send("STOP");
         for state in &mut self.buses {
             state.running = false;
@@ -507,6 +554,7 @@ impl GuiApp {
     }
 
     fn zero(&mut self) {
+        self.cancel_config("ZERO");
         self.send("ZERO");
         for state in &mut self.buses {
             state.running = false;
@@ -600,9 +648,10 @@ impl GuiApp {
                 events.push(event);
             }
         }
-        if events.is_empty() {
-            return;
-        }
+        self.handle_events(events);
+    }
+
+    fn handle_events(&mut self, events: Vec<LinkEvent>) {
         let mut closed = false;
         for event in events {
             match event {
@@ -618,10 +667,11 @@ impl GuiApp {
             }
         }
         if closed {
+            self.cancel_config("serial port closed");
             self.link = None;
             for state in &mut self.buses {
                 state.running = false;
-                state.pending_config = None;
+                state.confirmed_version = None;
             }
             self.status = "disconnected".into();
             self.csv = None;
@@ -641,6 +691,7 @@ impl GuiApp {
             return;
         }
         if line.starts_with("$P,") {
+            self.cancel_config("arm monitor connected");
             if !self.arm_mode {
                 self.arm_mode = true;
                 self.show_arm = true;
@@ -669,31 +720,13 @@ impl GuiApp {
                 }
             }
         }
-        if let Some(rest) = line.strip_prefix("$R,cfg,") {
-            if self.protocol_version < 2 {
-                let state = self.state_mut(Bus::Can1);
-                state.pending_config = None;
-                state.config_dirty = false;
-            } else {
-                let mut fields = rest.split(',');
-                let bus = fields.next().and_then(Bus::from_token).unwrap_or(Bus::Can1);
-                let _version = fields.next();
-                // CFG CLEAR replies with bus and version only; CFG END appends the slot count.
-                if let Some(count) = fields.next().and_then(|text| text.parse::<usize>().ok()) {
-                    let expected = self.state_mut(bus).pending_config.take();
-                    if let Some(expected) = expected {
-                        if count == expected {
-                            self.state_mut(bus).config_dirty = false;
-                        } else {
-                            self.state_mut(bus).config_dirty = true;
-                            self.log(format!(
-                                "{}: firmware configured {count} of {expected} motor(s); apply again",
-                                bus.key()
-                            ));
-                        }
-                    }
-                }
-            }
+        if let Some(config) = &mut self.config
+            && let Err(reason) = config.reply(line, Instant::now())
+        {
+            self.cancel_config(reason);
+        }
+        if line.starts_with("$R,check,") {
+            return;
         }
         self.log(line);
     }
@@ -710,7 +743,9 @@ impl GuiApp {
         }
         let state = self.state_mut(bus);
         state.running = sample.running;
-        let mismatch = sample.motors.len() != state.motors.len() && !state.mismatch_warned;
+        let mismatch = state.confirmed_version.is_some()
+            && sample.motors.len() != state.motors.len()
+            && !state.mismatch_warned;
         let reported = sample.motors.len();
         let configured = state.motors.len();
         let key = bus.key();
@@ -798,6 +833,7 @@ impl GuiApp {
         match result {
             Ok(profile) => match profile.to_buses() {
                 Ok(loaded) => {
+                    self.cancel_config("profile loaded");
                     if self.link.is_some() {
                         self.send("STOP");
                     }
@@ -808,7 +844,7 @@ impl GuiApp {
                         state.latest = None;
                         state.history.clear();
                         state.config_dirty = true;
-                        state.pending_config = None;
+                        state.confirmed_version = None;
                     }
                     let mut enabled = BusMask::NONE;
                     let mut total = 0;
@@ -928,6 +964,8 @@ impl GuiApp {
         let bus = self.view_bus;
         let palette = theme::Palette::of(ui.visuals());
         let mut lines = Vec::new();
+        let progress = self.config.as_ref().map(Config::label);
+        let pending_start = self.config.as_ref().is_some_and(|config| config.start);
         let mut start = false;
         let mut stop = false;
         let mut zero = false;
@@ -975,12 +1013,18 @@ impl GuiApp {
                     }
                 }
                 ui.separator();
-                start |= ui.button("START").clicked();
+                start |= ui
+                    .add_enabled(!pending_start, egui::Button::new("START"))
+                    .clicked();
                 stop |= ui.button("STOP").clicked();
                 zero |= ui.button("ZERO").clicked();
                 clear |= ui.button("Clear stats").clicked();
                 show_motors |= ui.button("Motors...").clicked();
-                if state.config_dirty && state.pending_config.is_none() {
+                if let Some(label) = progress {
+                    ui.label(label);
+                } else if state.config_dirty
+                    || (self.link.is_some() && state.confirmed_version.is_none())
+                {
                     ui.colored_label(palette.warning, "motor list changed; open Motors and Apply");
                 }
             });
@@ -989,7 +1033,7 @@ impl GuiApp {
             self.send_bus(bus, &line);
         }
         if start {
-            self.start();
+            self.request_config(true);
         }
         if stop {
             self.stop();
@@ -1543,8 +1587,11 @@ impl GuiApp {
             duplicate |= ui.button("Duplicate").clicked();
             remove_selected |= ui.button("Remove").clicked();
             ui.separator();
-            if ui.button("Apply config").clicked() {
-                self.apply_config(false);
+            if ui
+                .add_enabled(self.config.is_none(), egui::Button::new("Apply config"))
+                .clicked()
+            {
+                self.request_config(false);
             }
             if running {
                 ui.colored_label(palette.warning, "Stop before applying.");
@@ -1652,9 +1699,11 @@ impl GuiApp {
                                 {
                                     select = Some(index);
                                 }
-                                ui.add(egui::DragValue::new(&mut entry.can_id).speed(1.0).range(
-                                    entry.model.can_id_range(entry.mode).unwrap_or(1..=0x7FF),
-                                ));
+                                changed |= ui
+                                    .add(egui::DragValue::new(&mut entry.can_id).speed(1.0).range(
+                                        entry.model.can_id_range(entry.mode).unwrap_or(1..=0x7FF),
+                                    ))
+                                    .changed();
                                 let mut model = entry.model;
                                 egui::ComboBox::from_id_salt(("model", bus.number(), index))
                                     .selected_text(model.info().label)
@@ -1697,11 +1746,13 @@ impl GuiApp {
                                 if target.changed() {
                                     targets.push((index, entry.target));
                                 }
-                                ui.add(
-                                    egui::DragValue::new(&mut entry.open)
-                                        .speed(0.01)
-                                        .range(-30.0..=30.0),
-                                );
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut entry.open)
+                                            .speed(0.01)
+                                            .range(-30.0..=30.0),
+                                    )
+                                    .changed();
                                 if entry.model == Model::Custom {
                                     if ui.button("Protocol").clicked() {
                                         open_custom = Some(index);
@@ -1749,10 +1800,7 @@ impl GuiApp {
 
         ui.separator();
         let selected = self.state(bus).selected;
-        if selected.is_some()
-            && self.state(bus).config_dirty
-            && self.state(bus).pending_config.is_none()
-        {
+        if selected.is_some() && self.state(bus).config_dirty && self.config.is_none() {
             ui.colored_label(palette.warning, "motor list changed; apply again");
         }
         if let Some(index) = selected {
@@ -1764,6 +1812,7 @@ impl GuiApp {
                     entry.mode.label(),
                     entry.unit()
                 ));
+                let before = entry.settings();
                 egui::Grid::new("advanced")
                     .num_columns(4)
                     .spacing([12.0, 4.0])
@@ -1815,6 +1864,9 @@ impl GuiApp {
                             ui.end_row();
                         }
                     });
+                if before != entry.settings() {
+                    self.state_mut(bus).config_dirty = true;
+                }
             }
         } else {
             ui.label("Select a motor to edit its limits and gains.");
@@ -1946,7 +1998,9 @@ impl eframe::App for GuiApp {
         self.simulate();
         self.poll_serial();
         self.heartbeat();
-        if !self.arm_mode {
+        if self.arm_mode {
+            self.cancel_config("arm monitor connected");
+        } else {
             self.motors_window(&ctx);
             self.custom_window(&ctx);
         }
@@ -1994,7 +2048,9 @@ impl eframe::App for GuiApp {
             .show(ui, |ui| self.table_ui(ui));
 
         egui::CentralPanel::default().show(ui, |ui| self.plot_ui(ui));
-        ctx.request_repaint_after(Duration::from_millis(30));
+        self.advance_config();
+        let delay_ms = if self.config.is_some() { 5 } else { 30 };
+        ctx.request_repaint_after(Duration::from_millis(delay_ms));
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
@@ -2255,4 +2311,39 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(GuiApp::new(cc, setup, sim)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_the_port_in_the_same_batch_as_ready_cancels_start() {
+        let mut app = GuiApp::with_ports(Vec::new(), false, true);
+        let now = Instant::now();
+        let mut config = Config::new(app.enabled, true, now);
+        config.add_bus(Bus::Can1, &app.state(Bus::Can1).motors, Some(12));
+        config.advance(now, &mut app.check_id).unwrap();
+        config.advance(now, &mut app.check_id).unwrap();
+        app.config = Some(config);
+        app.handle_events(vec![
+            LinkEvent::Line("$R,check,1,1,12,3,1".into()),
+            LinkEvent::Closed,
+        ]);
+        assert!(app.config.is_none());
+        assert!(app.state(Bus::Can1).config_dirty);
+        app.handle_line("$R,check,1,1,12,3,1");
+        assert!(app.config.is_none());
+    }
+
+    #[test]
+    fn stop_and_firmware_errors_drop_the_pending_request() {
+        let mut app = GuiApp::with_ports(Vec::new(), false, true);
+        app.config = Some(Config::new(app.enabled, true, Instant::now()));
+        app.stop();
+        assert!(app.config.is_none());
+        app.config = Some(Config::new(app.enabled, true, Instant::now()));
+        app.handle_line("# CAN ID 0x201 is already in use on this bus");
+        assert!(app.config.is_none());
+    }
 }

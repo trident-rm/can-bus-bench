@@ -20,6 +20,7 @@ Commands and replies:
 ```text
 CAPS
 STATUS
+CHECK <request_id>
 BUS <n|CANn|ALL> ON|OFF
 [CANn] CFG CLEAR
 [CANn] CFG ADD <model> <mode> <can_id> <master_id> <limit> <kp> <ki> <kd> <p_max> <v_max> <t_max> [hex]
@@ -31,6 +32,9 @@ BUS <n|CANn|ALL> ON|OFF
 [CANn] MIT <slot> <kp> <kd>
 START STOP ZERO CLEAR PING HELP
 ```
+
+`CHECK` reports the enabled buses, configuration versions, motor counts and readiness without
+starting the motors. The GUI requires this reply before it sends `START`.
 
 A command without a `CANn` prefix addresses CAN1. `START/STOP/ZERO/CLEAR` cover every enabled bus.
 CAN2/CAN3 accept only the confirmed DAMIAO FD models and modes; see

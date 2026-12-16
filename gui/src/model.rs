@@ -155,6 +155,24 @@ impl MotorEntry {
         config
     }
 
+    pub fn settings(&self) -> (u16, [f32; 10]) {
+        (
+            self.master_id,
+            [
+                self.limit,
+                self.kp,
+                self.ki,
+                self.kd,
+                self.mit_kp,
+                self.mit_kd,
+                self.p_max,
+                self.v_max,
+                self.t_max,
+                self.open,
+            ],
+        )
+    }
+
     pub fn wire_line(&self, bus: Bus) -> String {
         let mut line = format!(
             "{}CFG ADD {} {} {} {} {:.3} {:.5} {:.5} {:.5} {:.4} {:.4} {:.4}",
