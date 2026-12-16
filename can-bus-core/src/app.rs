@@ -10,6 +10,7 @@ use crate::stats::{BusStats, MotorStats};
 use can_frame::Frame;
 use core::f32::consts::TAU;
 use core::fmt::Write;
+use core::num::NonZeroU64;
 use embassy_time::Duration;
 
 pub const MAX_MOTORS: usize = 64;
@@ -28,15 +29,17 @@ pub const BOOT_ZERO_MS: u64 = 500;
 pub const STOP_ZERO_MS: u64 = 200;
 
 /// Frames the loop wants sent this tick. The firmware turns each into a `CanTx::try_write`.
-pub struct FrameQueue {
-    frames: [Frame; MAX_FRAMES],
+pub type FrameQueue = FrameBuffer<MAX_FRAMES>;
+
+pub struct FrameBuffer<const N: usize> {
+    frames: [Frame; N],
     len: usize,
 }
 
-impl FrameQueue {
+impl<const N: usize> FrameBuffer<N> {
     pub const fn new() -> Self {
         Self {
-            frames: [Frame::from_array(0, [0; 8]); MAX_FRAMES],
+            frames: [Frame::from_array(0, [0; 8]); N],
             len: 0,
         }
     }
@@ -59,7 +62,7 @@ impl FrameQueue {
     }
 }
 
-impl Default for FrameQueue {
+impl<const N: usize> Default for FrameBuffer<N> {
     fn default() -> Self {
         Self::new()
     }
@@ -68,6 +71,7 @@ impl Default for FrameQueue {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StartError {
     AlreadyRunning,
+    Stopping,
     NoMotors,
     MissingFeedback,
 }
@@ -84,7 +88,7 @@ pub struct Slot {
     /// The speed ramp's position, in output radians, for position, MIT and hybrid modes.
     pub ramp_rad: f32,
     pub commanded_rpm: f32,
-    pub last_rx_us: Option<u64>,
+    last_rx_plus_one: Option<NonZeroU64>,
     pub target_changed_us: u64,
     pub stats: MotorStats,
 }
@@ -94,8 +98,12 @@ impl Slot {
         self.driver.feedback(now_us)
     }
 
+    pub fn last_rx_us(&self) -> Option<u64> {
+        self.last_rx_plus_one.map(|time| time.get() - 1)
+    }
+
     pub fn age_ms(&self, now_us: u64) -> u16 {
-        self.last_rx_us.map_or(u16::MAX, |last| {
+        self.last_rx_us().map_or(u16::MAX, |last| {
             now_us
                 .saturating_sub(last)
                 .saturating_div(1000)
@@ -104,7 +112,7 @@ impl Slot {
     }
 
     pub fn fresh(&self, now_us: u64) -> bool {
-        self.last_rx_us
+        self.last_rx_us()
             .is_some_and(|last| now_us.saturating_sub(last) <= START_FRESH_MS * 1000)
     }
 }
@@ -126,6 +134,8 @@ pub struct App<const SLOTS: usize = MAX_MOTORS> {
     enable_deadline_us: u64,
     last_enable_us: u64,
     disable_deadline_us: u64,
+    disable_frames: FrameBuffer<SLOTS>,
+    stop_zeros: FrameBuffer<SLOTS>,
     last_disable_us: u64,
     telemetry_drop: u32,
     total_expected: u64,
@@ -151,6 +161,8 @@ impl<const SLOTS: usize> App<SLOTS> {
             enable_deadline_us: 0,
             last_enable_us: 0,
             disable_deadline_us: 0,
+            disable_frames: FrameBuffer::new(),
+            stop_zeros: FrameBuffer::new(),
             last_disable_us: 0,
             telemetry_drop: 0,
             total_expected: 0,
@@ -233,7 +245,7 @@ impl<const SLOTS: usize> App<SLOTS> {
             open_output: 0.0,
             ramp_rad: 0.0,
             commanded_rpm: 0.0,
-            last_rx_us: None,
+            last_rx_plus_one: None,
             target_changed_us: now_us,
             stats: MotorStats::default(),
         });
@@ -256,13 +268,13 @@ impl<const SLOTS: usize> App<SLOTS> {
     }
 
     pub fn clear_motors(&mut self) {
+        if self.running {
+            return;
+        }
         for slot in &mut self.slots {
             *slot = None;
         }
         self.count = 0;
-        self.running = false;
-        self.enable_deadline_us = 0;
-        self.disable_deadline_us = 0;
         self.config_version = self.config_version.wrapping_add(1);
     }
 
@@ -397,11 +409,18 @@ impl<const SLOTS: usize> App<SLOTS> {
         len
     }
 
+    pub fn stopping(&self, now_us: u64) -> bool {
+        now_us < self.disable_deadline_us
+    }
+
     /// The checks `start` makes, without changing state. The firmware uses it to start every
     /// enabled bus atomically.
     pub fn start_check(&self, now_us: u64) -> Result<(), StartError> {
         if self.running {
             return Err(StartError::AlreadyRunning);
+        }
+        if self.stopping(now_us) {
+            return Err(StartError::Stopping);
         }
         if self.count == 0 {
             return Err(StartError::NoMotors);
@@ -451,8 +470,19 @@ impl<const SLOTS: usize> App<SLOTS> {
     pub fn stop(&mut self, now_us: u64) {
         self.running = false;
         self.enable_deadline_us = 0;
-        self.disable_deadline_us = now_us + 500_000;
-        self.last_disable_us = 0;
+        // CFG CLEAR can replace the slots before the next CAN tick.
+        if !self.stopping(now_us) && self.count != 0 {
+            self.disable_frames.clear();
+            for slot in self.slots[..self.count].iter().flatten() {
+                if let Some(frame) = slot.driver.disable() {
+                    self.disable_frames.push(frame);
+                }
+            }
+            self.stop_zeros.clear();
+            Self::send_zeros(&self.slots[..self.count], &mut self.stop_zeros);
+            self.disable_deadline_us = now_us + 500_000;
+            self.last_disable_us = 0;
+        }
         self.zero_until_us = now_us + Duration::from_millis(STOP_ZERO_MS).as_micros();
         self.last_idle_zero_us = 0;
         self.last_command_us = now_us;
@@ -485,7 +515,7 @@ impl<const SLOTS: usize> App<SLOTS> {
                 continue;
             };
             if slot.driver.receive(frame, now_us) {
-                slot.last_rx_us = Some(now_us);
+                slot.last_rx_plus_one = NonZeroU64::new(now_us.saturating_add(1));
                 slot.stats.receive();
                 claimed = true;
             }
@@ -509,6 +539,13 @@ impl<const SLOTS: usize> App<SLOTS> {
         queue.clear();
         let dt_s = (dt_us as f32 / 1_000_000.0).clamp(0.0001, 0.01);
 
+        if self.running
+            && (now_us.saturating_sub(self.last_command_us) > COMMAND_TIMEOUT_MS * 1000
+                || now_us.saturating_sub(self.last_any_fresh_us) > 100_000)
+        {
+            self.stop(now_us);
+        }
+
         // A start or stop frame can be dropped by the CAN queue, which holds only eight frames.
         // Repeat the enable for a second and the disable for half a second, spaced so the queue
         // drains between attempts.
@@ -524,23 +561,13 @@ impl<const SLOTS: usize> App<SLOTS> {
                 }
             }
         }
-        if !self.running
-            && now_us < self.disable_deadline_us
-            && now_us.saturating_sub(self.last_disable_us) >= 50_000
+        if self.stopping(now_us)
+            && (self.last_disable_us == 0 || now_us.saturating_sub(self.last_disable_us) >= 50_000)
         {
             self.last_disable_us = now_us;
-            for slot in self.slots[..self.count].iter_mut().flatten() {
-                if let Some(frame) = slot.driver.disable() {
-                    queue.push(frame);
-                }
+            for frame in self.disable_frames.as_slice() {
+                queue.push(*frame);
             }
-        }
-
-        if self.running
-            && (now_us.saturating_sub(self.last_command_us) > COMMAND_TIMEOUT_MS * 1000
-                || now_us.saturating_sub(self.last_any_fresh_us) > 100_000)
-        {
-            self.stop(now_us);
         }
 
         if !self.running {
@@ -549,7 +576,13 @@ impl<const SLOTS: usize> App<SLOTS> {
             }
             if now_us.saturating_sub(self.last_idle_zero_us) >= IDLE_ZERO_PERIOD_US {
                 self.last_idle_zero_us = now_us;
-                self.send_zeros(queue);
+                if self.stopping(now_us) {
+                    for frame in self.stop_zeros.as_slice() {
+                        queue.push(*frame);
+                    }
+                } else {
+                    Self::send_zeros(&self.slots[..self.count], queue);
+                }
             }
             return;
         }
@@ -601,9 +634,9 @@ impl<const SLOTS: usize> App<SLOTS> {
         }
     }
 
-    fn send_zeros(&self, queue: &mut FrameQueue) {
+    fn send_zeros<const N: usize>(slots: &[Option<Slot>], queue: &mut FrameBuffer<N>) {
         let mut groups = [SharedGroup::new(); MAX_GROUPS];
-        for slot in self.slots[..self.count].iter().flatten() {
+        for slot in slots.iter().flatten() {
             let command = match slot.config.output_kind {
                 OutputKind::Current => Command::Current(0.0),
                 OutputKind::Voltage => Command::Voltage(0.0),
@@ -851,8 +884,8 @@ fn slew(current: f32, target: f32, max_delta: f32) -> f32 {
     current + delta
 }
 
-fn push_command(
-    queue: &mut FrameQueue,
+fn push_command<const N: usize>(
+    queue: &mut FrameBuffer<N>,
     groups: &mut [SharedGroup; MAX_GROUPS],
     command: crate::protocol::CommandFrame,
 ) {

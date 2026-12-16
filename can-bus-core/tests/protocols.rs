@@ -551,3 +551,75 @@ fn hold_position_starts_from_the_reported_angle() {
         .position_rad;
     assert!((target - reported).abs() < 0.0001);
 }
+
+#[test]
+fn replacing_the_motor_list_preserves_the_original_stop_frames() {
+    let mut app = App::<32>::new(0, Bus::Can2);
+    let mut config = SlotConfig::new(Model::Dm6248P, ControlMode::Mit, 1);
+    config.master_id = 1;
+    app.add_motor(config, 0).unwrap();
+    app.receive(&dm_reply(1), 1_000);
+    app.start(2_000).unwrap();
+    app.stop(100_000);
+    app.clear_motors();
+    let mut replacement = SlotConfig::new(Model::Dm6248P, ControlMode::Mit, 2);
+    replacement.master_id = 2;
+    app.add_motor(replacement, 100_000).unwrap();
+    app.stop(100_000);
+
+    let mut queue = FrameQueue::new();
+    for now in (100_000..600_000).step_by(50_000) {
+        app.step(now, 1_000, &mut queue);
+        let frames = queue.as_slice();
+        assert_eq!(
+            frames[0].data(),
+            &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFD]
+        );
+        assert!(frames.iter().all(|frame| frame.id() == 1));
+    }
+    app.receive(&dm_reply(2), 599_000);
+    assert_eq!(app.start(599_999), Err(can_bus_core::StartError::Stopping));
+    app.start(600_000).unwrap();
+    app.step(600_000, 1_000, &mut queue);
+    assert!(!queue.as_slice().is_empty());
+    assert!(queue.as_slice().iter().all(|frame| frame.id() == 2));
+}
+
+#[test]
+fn clearing_after_stop_preserves_the_shared_zero_command() {
+    let mut app = App::<64>::new(0, Bus::Can1);
+    app.add_motor(SlotConfig::new(Model::Gm6020, ControlMode::Current, 1), 0)
+        .unwrap();
+    app.receive(&gm_reply(1), 1_000);
+    app.start(2_000).unwrap();
+    app.clear_motors();
+    assert_eq!(app.count(), 1);
+    app.stop(100_000);
+    app.clear_motors();
+    assert_eq!(app.count(), 0);
+    let mut queue = FrameQueue::new();
+    app.step(100_000, 1_000, &mut queue);
+    assert_eq!(queue.as_slice()[0].id(), 0x1FE);
+    assert_eq!(queue.as_slice()[0].data(), &[0; 8]);
+    app.step(600_000, 1_000, &mut queue);
+    assert!(queue.as_slice().is_empty());
+}
+
+#[test]
+fn feedback_timeout_disables_instead_of_retrying_enable() {
+    let mut app = App::<32>::new(0, Bus::Can2);
+    let mut config = SlotConfig::new(Model::Dm6248P, ControlMode::Mit, 1);
+    config.master_id = 1;
+    app.add_motor(config, 0).unwrap();
+    assert_eq!(app.slot(0).unwrap().last_rx_us(), None);
+    app.receive(&dm_reply(1), 0);
+    assert_eq!(app.slot(0).unwrap().last_rx_us(), Some(0));
+    app.start(0).unwrap();
+    let mut queue = FrameQueue::new();
+    app.step(101_000, 1_000, &mut queue);
+    assert!(!app.running);
+    assert_eq!(
+        queue.as_slice()[0].data(),
+        &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFD]
+    );
+}

@@ -328,25 +328,37 @@ fn target(
         return;
     }
     let app = sessions.app(bus);
-    app.touch_command(now_us);
-    let first = words.next().and_then(parse_f32);
-    let second = words.next().and_then(parse_f32);
-    match (first, second) {
-        (Some(rpm), None) => {
+    match (words.next(), words.next(), words.next()) {
+        (Some(value), None, None) => {
+            let Some(rpm) = parse_f32(value) else {
+                notice(out, "TARGET needs [slot] rpm");
+                return;
+            };
+            if app.count() == 0 {
+                notice(out, "no motors configured");
+                return;
+            }
             app.set_target_all(rpm, now_us);
             let _ = writeln!(out, "$R,target,{},all,{}", bus.number(), rpm);
         }
-        (Some(slot), Some(rpm)) => {
-            let index = slot as usize;
+        (Some(slot), Some(value), None) => {
+            let (Ok(index), Some(rpm)) = (slot.parse::<usize>(), parse_f32(value)) else {
+                notice(out, "TARGET needs [slot] rpm");
+                return;
+            };
             if app.config(index).is_none() {
                 notice(out, "no motor in that slot");
                 return;
             }
             app.set_target(index, rpm, now_us);
-            let _ = writeln!(out, "$R,target,{},{},{}", bus.number(), slot, rpm);
+            let _ = writeln!(out, "$R,target,{},{},{}", bus.number(), index, rpm);
         }
-        _ => notice(out, "TARGET needs [slot] rpm"),
+        _ => {
+            notice(out, "TARGET needs [slot] rpm");
+            return;
+        }
     }
+    app.touch_command(now_us);
 }
 
 fn open(
@@ -546,6 +558,9 @@ fn report_start_error(
         }
         StartError::NoMotors => {
             let _ = writeln!(out, "# {}: no motors configured", bus.key());
+        }
+        StartError::Stopping => {
+            let _ = writeln!(out, "# {}: stop in progress", bus.key());
         }
         StartError::AlreadyRunning => {
             let _ = writeln!(out, "# {}: already running", bus.key());

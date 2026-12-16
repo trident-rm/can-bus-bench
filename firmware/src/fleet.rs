@@ -10,7 +10,6 @@ pub struct Sessions {
     can2: AppRef,
     can3: AppRef,
     enabled: BusMask,
-    drain_until_us: [u64; 3],
     last_telemetry_us: [u64; 3],
 }
 
@@ -31,7 +30,6 @@ impl Sessions {
             can2: AppRef::Fd(can2),
             can3: AppRef::Fd(can3),
             enabled,
-            drain_until_us: [0; 3],
             last_telemetry_us: [0; 3],
         }
     }
@@ -45,8 +43,8 @@ impl Sessions {
     }
 
     /// Enabled, or still sending the disable frames after `BUS ... OFF`.
-    pub fn active(&self, bus: Bus, now_us: u64) -> bool {
-        self.enabled.contains(bus) || now_us < self.drain_until_us[bus.index()]
+    pub fn active(&mut self, bus: Bus, now_us: u64) -> bool {
+        self.enabled.contains(bus) || self.app(bus).stopping(now_us)
     }
 
     pub fn app(&mut self, bus: Bus) -> &mut AppRef {
@@ -58,21 +56,8 @@ impl Sessions {
     }
 
     pub fn set_enabled(&mut self, bus: Bus, enabled: bool, now_us: u64) {
-        let was_running = if enabled {
-            false
-        } else {
-            let app = self.app(bus);
-            if app.running() {
-                app.stop(now_us);
-                true
-            } else {
-                false
-            }
-        };
-        if was_running {
-            self.drain_until_us[bus.index()] = now_us + 500_000;
-        } else if enabled {
-            self.drain_until_us[bus.index()] = 0;
+        if !enabled && self.app(bus).running() {
+            self.app(bus).stop(now_us);
         }
         self.enabled.set(bus, enabled);
     }
@@ -169,6 +154,10 @@ impl AppRef {
 
     pub fn running(&self) -> bool {
         with_app!(self, |app| { app.running })
+    }
+
+    pub fn stopping(&self, now_us: u64) -> bool {
+        with_app!(self, |app| { app.stopping(now_us) })
     }
 
     pub fn closed_loop(&self) -> bool {

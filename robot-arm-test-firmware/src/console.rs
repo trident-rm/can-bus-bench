@@ -56,6 +56,10 @@ fn start(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
         notice(out, "already running");
         return;
     }
+    if app.stopping(now_us) {
+        notice(out, start_error(StartError::Stopping));
+        return;
+    }
     let missing = app.missing_count(now_us);
     if missing > 0 {
         let mut ids = [0u16; 32];
@@ -167,6 +171,7 @@ fn status(app: &App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
 
 fn start_error(error: StartError) -> &'static str {
     match error {
+        StartError::Stopping => "stop in progress",
         StartError::AlreadyRunning => "already running",
         StartError::NoMotors => "no motors configured",
         StartError::MissingFeedback => "a joint has not replied yet",

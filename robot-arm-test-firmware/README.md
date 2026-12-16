@@ -72,7 +72,7 @@ notices with `#`. The general GUI is not this image's host: it expects to upload
 | Command | Meaning |
 |---|---|
 | `START` | hold the current angles and enable the motors |
-| `STOP` | stop and disable every motor |
+| `STOP` | stop and disable every motor. Wait 500 ms before sending `START` again |
 | `HOLD` | set every target to its current angle |
 | `POS <slot> <rad>` | absolute MIT position target for slot 0-8 |
 | `MIT <slot> <kp> <kd>` | change a joint's MIT gains |

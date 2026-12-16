@@ -131,8 +131,15 @@ CAN1. Slot indices are per bus and zero based.
 
 CAN2/CAN3 accept only the DAMIAO DM3507, DM4310, DM4310P, DM4340, DM4340P, DM6248P, DM8009 and
 DM8009P in MIT, position-velocity, velocity and force-position; DJI, LingKong, custom and the shared
-one-to-four current mode are classic-CAN only. Disabling a running bus sends its disable frames for
-500 ms before it stops being serviced.
+one-to-four current mode are classic-CAN only. `STOP`, `ZERO`, disconnect, timeout and disabling a running bus start a 500 ms stop
+window on each affected nonempty bus. The firmware retries the original disable frames every 50 ms
+and sends the original zero commands every 20 ms, even after `CFG CLEAR` or `BUS OFF`. A new
+configuration can be loaded during this window. Its idle commands wait until the window ends.
+`START` during the window is rejected and must be sent again.
+
+`TARGET` accepts exactly one finite RPM value or a zero-based decimal slot followed by a finite
+RPM value. A missing slot in the motor list, an empty list, invalid values or extra arguments
+leave all targets and the command timeout unchanged.
 
 `CFG ADD` for a custom motor appends its 86-byte descriptor as hex; see
 [custom-protocol.md](custom-protocol.md).

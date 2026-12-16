@@ -1,0 +1,9 @@
+{
+    "python.analysis.extraPaths": [
+        "/Users/guojiayuan/.kendryte/k230_canmv_stubs/957229d3e7a7d98c6e572b342c4210ec7241fd34"
+    ],
+    "python.analysis.stubPath": "/Users/guojiayuan/.kendryte/k230_canmv_pylance/c1d357fa4e5eb89b/typings",
+    "python.analysis.diagnosticSeverityOverrides": {
+        "reportMissingModuleSource": "none"
+    }
+}
