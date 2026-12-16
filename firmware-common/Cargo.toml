@@ -1,0 +1,22 @@
+[package]
+name = "firmware-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+can-bus-core.workspace = true
+can-frame.workspace = true
+dm-mc02 = { path = "../vendor/embedded-bsp/dm-mc02" }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-stm32 = { version = "0.6", default-features = false, features = [
+  "stm32h723vg",
+  "unstable-pac",
+] }
+embassy-sync = "0.8"
+embassy-time.workspace = true
+embassy-usb = { version = "0.6", default-features = false }
+static_cell = "2.1"
+defmt = "1.2"
+rtt-target = { version = "0.6", features = ["defmt"] }

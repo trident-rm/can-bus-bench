@@ -3,7 +3,6 @@
 use can_bus_core::{
     App, Bus, BusMask, ConfigError, FrameQueue, SlotConfig, SlotSettings, StartError,
 };
-use core::fmt::{self, Write};
 
 pub struct Sessions {
     can1: AppRef,
@@ -104,33 +103,6 @@ impl Sessions {
         }
         self.last_telemetry_us[bus.index()] = now_us;
         true
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn write_telemetry(
-        &mut self,
-        bus: Bus,
-        now_us: u64,
-        budget: u32,
-        tec: u8,
-        rec: u8,
-        lec: u8,
-        bus_off: bool,
-        error_passive: bool,
-        error_warning: bool,
-        out: &mut impl Write,
-    ) -> fmt::Result {
-        self.app(bus).write_telemetry(
-            now_us,
-            budget,
-            tec,
-            rec,
-            lec,
-            bus_off,
-            error_passive,
-            error_warning,
-            out,
-        )
     }
 }
 
@@ -242,37 +214,5 @@ impl AppRef {
 
     pub fn note_work(&mut self, dt_us: u32, work_us: u32) {
         with_app!(self, |app| { app.note_work(dt_us, work_us) });
-    }
-
-    pub fn note_telemetry_drop(&mut self) {
-        with_app!(self, |app| { app.note_telemetry_drop() });
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn write_telemetry(
-        &mut self,
-        now_us: u64,
-        budget: u32,
-        tec: u8,
-        rec: u8,
-        lec: u8,
-        bus_off: bool,
-        error_passive: bool,
-        error_warning: bool,
-        out: &mut impl Write,
-    ) -> fmt::Result {
-        with_app!(self, |app| {
-            app.write_telemetry(
-                now_us,
-                budget,
-                tec,
-                rec,
-                lec,
-                bus_off,
-                error_passive,
-                error_warning,
-                out,
-            )
-        })
     }
 }

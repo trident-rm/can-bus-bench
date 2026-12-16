@@ -43,7 +43,10 @@ jobs:
         run: cargo build --release -p can-bus-gui
 
   firmware:
-    name: Firmware
+    name: Firmware (${{ matrix.image }})
+    strategy:
+      matrix:
+        image: [firmware, robot-arm-test-firmware]
     runs-on: ubuntu-latest
     steps:
       - name: Check out the platform
@@ -56,12 +59,16 @@ jobs:
           toolchain: 1.100.0
           components: rustfmt, clippy
           targets: thumbv7em-none-eabihf
+      - name: Check shared firmware code
+        if: matrix.image == 'firmware'
+        working-directory: ci/can-bus-test
+        run: cargo clippy -p firmware-common --target thumbv7em-none-eabihf -- -D warnings
       - name: Format
-        working-directory: ci/can-bus-test/firmware
+        working-directory: ci/can-bus-test/${{ matrix.image }}
         run: cargo fmt --check
       - name: Clippy
-        working-directory: ci/can-bus-test/firmware
+        working-directory: ci/can-bus-test/${{ matrix.image }}
         run: cargo clippy --release -- -D warnings
       - name: Build
-        working-directory: ci/can-bus-test/firmware
+        working-directory: ci/can-bus-test/${{ matrix.image }}
         run: cargo build --release

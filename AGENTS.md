@@ -13,13 +13,14 @@ configures the buses and displays telemetry.
 | Path | Crate / contents | Builds on |
 |---|---|---|
 | `can-bus-core/` | `can-bus-core` — all motor protocols, slot table, PID, statistics, telemetry | Host and MCU |
+| `firmware-common/` | `firmware-common` — shared board startup, timing, USB CDC, CAN FD and telemetry | Host (line parser) and MCU |
 | `firmware/` | `can-bus-firmware` — USB CDC, three CAN buses, 1 kHz loop | `thumbv7em-none-eabihf` only |
 | `robot-arm-test-firmware/` | `robot-arm-test-firmware` — fixed nine-joint arm, MIT position on CAN2 | `thumbv7em-none-eabihf` only |
 | `gui/` | `can-bus-gui` — eframe/egui serial console | Host |
 | `docs/` | Protocol tables, custom descriptor, wiring | — |
 | `vendor/` | Unmodified crates from fleet-2027 | Read-only |
 
-The root Cargo workspace contains `can-bus-core` and `gui`; `vendor` is excluded. `firmware` and
+The root Cargo workspace contains `can-bus-core`, `firmware-common` and `gui`; `vendor` is excluded. `firmware` and
 `robot-arm-test-firmware` are **separate workspaces** with their own `.cargo/config.toml` and
 target — root Cargo commands do not cover them.
 
@@ -28,7 +29,7 @@ target — root Cargo commands do not cover them.
 1. **Motor bytes live only in `can-bus-core/src/protocol/`.** `firmware`,
    `robot-arm-test-firmware` and `gui` never build or decode a motor frame themselves; all use the
    catalogue in core. Do not add a vendor protocol table to a firmware or the GUI.
-2. **`can-bus-core`, `firmware` and `robot-arm-test-firmware` are `no_std`, no heap,
+2. **`can-bus-core`, `firmware-common`, `firmware` and `robot-arm-test-firmware` are `no_std`, no heap,
    `#![forbid(unsafe_code)]`.** Do not add `std`, allocation, or `unsafe` to them. Host-only
    conveniences belong in `gui`.
 3. **`vendor/` is upstream code.** Never edit it. To update, follow the rsync procedure in
@@ -56,7 +57,7 @@ target — root Cargo commands do not cover them.
 
 Run from the repository root unless stated otherwise.
 
-Host workspace (core + GUI):
+Host workspace (core + shared firmware code + GUI):
 
 ```sh
 cargo fmt --all --check

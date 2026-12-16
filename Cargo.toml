@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["can-bus-core", "gui"]
+members = ["can-bus-core", "firmware-common", "gui"]
 exclude = ["vendor"]
 
 [workspace.package]

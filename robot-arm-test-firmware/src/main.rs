@@ -13,41 +13,24 @@ mod console;
 mod schedule;
 
 use can_bus_core::telemetry::TextBuf;
-use can_bus_core::{App, Bus, ControlMode, Model, SlotConfig, to_classic, to_fd};
-use dm_mc02::{FdCanRx, FdCanTx, Received, Usb};
+use can_bus_core::{App, Bus, ControlMode, Model, SlotConfig};
+use dm_mc02::{FdCanRx, FdCanTx};
 use embassy_executor::Spawner;
-use embassy_stm32::pac;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel;
-use embassy_sync::pipe::Pipe;
-use embassy_time::{Duration, Instant, Ticker, Timer};
-use embassy_usb::class::cdc_acm::{CdcAcmClass, ControlChanged, Receiver, Sender, State};
-use embassy_usb::{Builder, UsbDevice};
+use embassy_time::{Duration, Instant, Timer};
+use firmware_common::can::{receive_fd, try_write_fd};
+use firmware_common::runtime::{ControlLoop, init_board};
+use firmware_common::usb::{Console, Profile, send_notice, try_send_line};
 use schedule::Schedule;
 use static_cell::StaticCell;
 
-const USB_PACKET: usize = 64;
-const LINE_BYTES: usize = 384;
-const TELEMETRY_BITS: usize = 4608;
 const POSITION_BITS: usize = 512;
-const CONSOLE_BITS: usize = 2048;
 const CONTROL_HZ: u64 = 1000;
 const TELEMETRY_MS: u64 = 10;
 
 const _: () = assert!(core::mem::size_of::<App<32>>() <= 10_000);
 
-static USB_CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
-static USB_BOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
-static USB_CONTROL: StaticCell<[u8; 64]> = StaticCell::new();
-static USB_CDC_STATE: StaticCell<State> = StaticCell::new();
 static APP: StaticCell<App<32>> = StaticCell::new();
-static CONSOLE: StaticCell<TextBuf<CONSOLE_BITS>> = StaticCell::new();
-static TELEMETRY: StaticCell<TextBuf<TELEMETRY_BITS>> = StaticCell::new();
 static POSITION: StaticCell<TextBuf<POSITION_BITS>> = StaticCell::new();
-
-/// Text for the host. While no host reads it, it fills and further lines are dropped.
-static TO_USB: Pipe<CriticalSectionRawMutex, 4608> = Pipe::new();
-static FROM_USB: Channel<CriticalSectionRawMutex, Event, 4> = Channel::new();
 
 /// One compiled-in joint. The gains are starting values, not a tuned result.
 #[derive(Clone, Copy)]
@@ -79,179 +62,32 @@ const JOINTS: [Joint; schedule::JOINT_COUNT] = [
     joint(Model::Dm3507, 9, 12.0, 0.4),
 ];
 
-#[derive(Clone, Copy)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "The line buffer is fixed-size and the channel is small; a box would need a heap"
-)]
-enum Event {
-    Line(Line),
-    Closed,
-}
-
-#[derive(Clone, Copy)]
-struct Line {
-    bytes: [u8; LINE_BYTES],
-    len: u16,
-    overflow: bool,
-}
-
-impl Line {
-    fn as_str(&self) -> Option<&str> {
-        if self.overflow {
-            return None;
-        }
-        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).ok()
-    }
-}
-
-struct LineReader {
-    bytes: [u8; LINE_BYTES],
-    len: usize,
-    overflow: bool,
-}
-
-impl LineReader {
-    const NEW: Self = Self {
-        bytes: [0; LINE_BYTES],
-        len: 0,
-        overflow: false,
-    };
-
-    fn feed(&mut self, byte: u8) -> Option<Line> {
-        match byte {
-            b'\r' | b'\n' => {
-                if self.len == 0 && !self.overflow {
-                    return None;
-                }
-                let mut bytes = [0; LINE_BYTES];
-                bytes[..self.len].copy_from_slice(&self.bytes[..self.len]);
-                let line = Line {
-                    bytes,
-                    len: self.len as u16,
-                    overflow: self.overflow,
-                };
-                self.len = 0;
-                self.overflow = false;
-                Some(line)
-            }
-            _ => {
-                if self.len < self.bytes.len() {
-                    self.bytes[self.len] = byte;
-                    self.len += 1;
-                } else {
-                    self.overflow = true;
-                }
-                None
-            }
-        }
-    }
-}
-
-fn try_send_bytes(bytes: &[u8]) -> bool {
-    if TO_USB.free_capacity() < bytes.len() {
-        return false;
-    }
-    TO_USB.try_write(bytes).is_ok()
-}
-
-fn send_notice(args: core::fmt::Arguments<'_>) {
-    let mut buf = TextBuf::<1024>::new();
-    let _ = core::fmt::Write::write_fmt(&mut buf, args);
-    let mut line = TextBuf::<1024>::new();
-    let _ = write_notice(&mut line, buf.as_str().unwrap_or(""));
-    let _ = try_send_bytes(line.as_bytes());
-}
-
-fn write_notice(out: &mut TextBuf<1024>, text: &str) -> core::fmt::Result {
-    use core::fmt::Write;
-    writeln!(out, "# {text}\r")
-}
-
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let channels = rtt_target::rtt_init! {
-        up: {
-            0: { size: 1024, name: "defmt" }
-        }
-    };
-    rtt_target::set_defmt_channel(channels.up.0);
-    defmt::info!("robot-arm-test-firmware starting");
-    let board = dm_mc02::init();
-    defmt::info!("last reset: {}", defmt::Debug2Format(&board.reset_cause));
-    dm_mc02::log_last_fault();
-
+    let board = init_board("robot-arm-test-firmware");
     let (mut can2_tx, can2_rx) = board.can2.open_fd();
     let mut watchdog = board.watchdog.open(500_000);
     watchdog.unleash();
 
-    let usb_driver = board.usb.open();
-    let mut device_config = embassy_usb::Config::new(0xC0DE, 0xCAFE);
-    device_config.manufacturer = Some("DM-MC-02 test");
-    device_config.product = Some("Robot arm test platform");
-    device_config.max_packet_size_0 = USB_PACKET as u8;
-    let mut builder = Builder::new(
-        usb_driver,
-        device_config,
-        USB_CONFIG_DESCRIPTOR.init([0; 256]),
-        USB_BOS_DESCRIPTOR.init([0; 256]),
-        &mut [],
-        USB_CONTROL.init([0; 64]),
-    );
-    let serial = CdcAcmClass::new(
-        &mut builder,
-        USB_CDC_STATE.init(State::new()),
-        USB_PACKET as u16,
-    );
-    let (usb_tx, usb_rx, usb_control) = serial.split_with_control();
-    spawner.spawn(usb_device(builder.build()).unwrap());
-    spawner.spawn(usb_in(usb_rx).unwrap());
-    spawner.spawn(usb_out(usb_tx).unwrap());
-    spawner.spawn(usb_closed(usb_control).unwrap());
+    let mut usb = Console::start(spawner, board.usb.open(), Profile::Arm);
 
     let now_us = Instant::now().as_micros();
     let app = APP.init(App::<32>::new(now_us, Bus::Can2));
     load_joints(app, now_us).expect("the compiled-in joint table is valid");
-    let console = CONSOLE.init(TextBuf::new());
-    let telemetry = TELEMETRY.init(TextBuf::new());
     let position = POSITION.init(TextBuf::new());
     let mut schedule = Schedule::new();
     send_notice(format_args!(
         "ready: 9-joint arm on CAN2 FD, MIT position, IDs 1-9. Send START; a command is needed every 3 s."
     ));
 
-    let mut ticker = Ticker::every(Duration::from_hz(CONTROL_HZ));
-    let mut last_tick = Instant::now();
+    let mut control = ControlLoop::new(CONTROL_HZ);
     let mut last_telemetry_us = 0;
 
     loop {
-        ticker.next().await;
-        let tick_start = Instant::now();
+        let (tick_start, dt_us) = control.tick().await;
         let now_us = tick_start.as_micros();
-        let dt_us = tick_start
-            .saturating_duration_since(last_tick)
-            .as_micros()
-            .min(u64::from(u32::MAX)) as u32;
-        last_tick = tick_start;
 
-        while let Ok(event) = FROM_USB.try_receive() {
-            match event {
-                Event::Line(line) => {
-                    let Some(text) = line.as_str() else {
-                        send_notice(format_args!("command longer than {LINE_BYTES} bytes"));
-                        continue;
-                    };
-                    console::handle_line(app, text, now_us, &mut *console);
-                    if !console.as_bytes().is_empty() && !try_send_bytes(console.as_bytes()) {
-                        send_notice(format_args!("command reply dropped: host not reading"));
-                    }
-                }
-                Event::Closed => {
-                    app.stop(now_us);
-                    send_notice(format_args!("stopped: USB host disconnected"));
-                }
-            }
-        }
+        usb.poll(app, now_us, console::handle_line, App::stop);
 
         service_can2(
             app,
@@ -265,36 +101,12 @@ async fn main(spawner: Spawner) {
 
         if now_us.saturating_sub(last_telemetry_us) >= TELEMETRY_MS * 1000 {
             last_telemetry_us = now_us;
-            let ecr = pac::FDCAN2.ecr().read();
-            let psr = pac::FDCAN2.psr().read();
             let seq = app.seq;
-            telemetry.clear();
-            let written = app.write_telemetry(
-                now_us,
-                can2_rx.budget_exhaustions(),
-                ecr.tec(),
-                ecr.rec(),
-                psr.lec(),
-                psr.bo(),
-                psr.ep(),
-                psr.ew(),
-                &mut *telemetry,
-            );
-            if written.is_ok() {
-                use core::fmt::Write;
-                let _ = write!(telemetry, "\r\n");
-                if !try_send_bytes(telemetry.as_bytes()) {
-                    app.note_telemetry_drop();
-                }
-            } else {
-                app.note_telemetry_drop();
-            }
+            usb.send_telemetry(app, now_us, can2_rx.budget_exhaustions());
 
             position.clear();
             if write_positions(app, seq, now_us, &mut *position).is_ok() {
-                use core::fmt::Write;
-                let _ = write!(position, "\r\n");
-                let _ = try_send_bytes(position.as_bytes());
+                let _ = try_send_line(position);
             }
         }
 
@@ -322,18 +134,8 @@ async fn service_can2(
     dt_us: u32,
     schedule: &mut Schedule,
 ) {
-    for (received, at) in rx.receive_batch() {
-        let at = at.as_micros();
-        match received {
-            Received::Classic(frame) => {
-                app.receive(&frame, at);
-            }
-            Received::Fd(frame) => {
-                if let Some(frame) = to_classic(&frame) {
-                    app.receive(&frame, at);
-                }
-            }
-        }
+    for (frame, at) in receive_fd(rx) {
+        app.receive(&frame, at);
     }
     let start = Instant::now();
     schedule.begin_tick(app, tick_start.as_micros(), dt_us);
@@ -346,9 +148,7 @@ async fn service_can2(
             Timer::at(tick_start + Duration::from_micros(offset)).await;
         }
         let start = Instant::now();
-        schedule.send_batch(app, offset == 0, |frame| {
-            to_fd(frame).is_some_and(|frame| tx.try_write_fd(frame))
-        });
+        schedule.send_batch(app, offset == 0, |frame| try_write_fd(tx, frame));
         work_us += start.elapsed().as_micros();
     }
     app.note_work(dt_us, work_us.min(u64::from(u32::MAX)) as u32);
@@ -372,53 +172,4 @@ fn write_positions(
         write!(out, ",{target:.4},{actual:.4}")?;
     }
     Ok(())
-}
-
-#[embassy_executor::task]
-async fn usb_device(mut device: UsbDevice<'static, Usb>) {
-    device.run().await
-}
-
-#[embassy_executor::task]
-async fn usb_in(mut rx: Receiver<'static, Usb>) {
-    let mut lines = LineReader::NEW;
-    let mut packet = [0; USB_PACKET];
-    loop {
-        rx.wait_connection().await;
-        while let Ok(n) = rx.read_packet(&mut packet).await {
-            for &byte in &packet[..n] {
-                if let Some(line) = lines.feed(byte) {
-                    FROM_USB.send(Event::Line(line)).await;
-                }
-            }
-        }
-        FROM_USB.send(Event::Closed).await;
-    }
-}
-
-#[embassy_executor::task]
-async fn usb_out(mut tx: Sender<'static, Usb>) {
-    let mut packet = [0; USB_PACKET - 1];
-    loop {
-        tx.wait_connection().await;
-        loop {
-            let n = TO_USB.read(&mut packet).await;
-            if tx.write_packet(&packet[..n]).await.is_err() {
-                break;
-            }
-        }
-    }
-}
-
-#[embassy_executor::task]
-async fn usb_closed(control: ControlChanged<'static>) {
-    let mut open = false;
-    loop {
-        control.control_changed().await;
-        let now = control.dtr();
-        if open && !now {
-            FROM_USB.send(Event::Closed).await;
-        }
-        open = now;
-    }
 }

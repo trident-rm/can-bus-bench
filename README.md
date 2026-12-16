@@ -55,6 +55,7 @@ The custom descriptor is in
 ```text
 can-bus-test/
 ├── can-bus-core/             no_std protocol catalogue, slot table, PID, statistics, telemetry
+├── firmware-common/          shared DM-MC-02 startup, timing, USB CDC, CAN FD and telemetry
 ├── firmware/                 the DM-MC-02 image; USB, CAN and 1 kHz loop, no motor protocol
 ├── robot-arm-test-firmware/  fixed nine-joint arm image; MIT position on CAN2
 ├── gui/                      the eframe/egui serial console

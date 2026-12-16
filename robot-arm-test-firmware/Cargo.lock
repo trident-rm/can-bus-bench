@@ -598,6 +598,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "firmware-common"
+version = "0.1.0"
+dependencies = [
+ "can-bus-core",
+ "can-frame",
+ "defmt 1.2.0",
+ "dm-mc02",
+ "embassy-executor",
+ "embassy-stm32",
+ "embassy-sync",
+ "embassy-time",
+ "embassy-usb",
+ "rtt-target",
+ "static_cell",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -839,14 +856,11 @@ dependencies = [
  "can-frame",
  "cortex-m",
  "cortex-m-rt",
- "defmt 1.2.0",
  "dm-mc02",
  "embassy-executor",
  "embassy-stm32",
- "embassy-sync",
  "embassy-time",
- "embassy-usb",
- "rtt-target",
+ "firmware-common",
  "static_cell",
 ]
 
