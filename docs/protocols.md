@@ -59,6 +59,11 @@ Special frames, on the mode's command ID, are `FF FF FF FF FF FF FF tail`:
 The firmware sends clear-faults then enable on START, and disable on STOP. A motor powers on
 disabled.
 
+The nine-joint arm computes all nine MIT commands at 1 kHz. Each millisecond it schedules
+five commands at the start and four at 400 µs, with a retry at 700 µs if needed. Startup adds
+at most one special frame per millisecond. Stop takes priority over pending commands.
+Actual delivery depends on CAN2 capacity. See [arm bus load](../robot-arm-test-firmware/README.md#bus-load).
+
 The one-to-four layout is undocumented; it is kept because the fleet's bench work uses it, and is
 marked experimental.
 

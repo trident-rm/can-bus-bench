@@ -93,10 +93,19 @@ does not parse it.
 
 ## Bus load
 
-Nine MIT motors at 1 kHz put 18 eight-byte FD frames on CAN2 every millisecond. The repository's
-conservative accounting prices each at 60 nominal-bit equivalents, about 108% of a 1 Mbit/s
-nominal bus. Watch `tx_fail` and bus load in `$S`; if frames are dropped, lower `CONTROL_HZ` in
-`src/main.rs` (500 Hz roughly halves the load).
+The loop computes a fresh MIT command for each of the nine joints every millisecond. It
+submits five commands at the start of the tick and four at 400 µs. The CAN2 software queue holds
+eight frames. A full queue pauses the batch until the next opportunity, with a final retry at
+700 µs. The next tick replaces stale setpoints and resumes with the first unsent joint.
+
+Startup adds at most one clear-fault or enable frame per millisecond. Stop discards pending
+motion and startup frames in the scheduler and prioritizes disable frames.
+
+Nine commands and nine replies per millisecond cost about 108% of nominal capacity under the
+repository's conservative estimate of 60 µs per frame, before startup traffic. The 1 kHz
+schedule requires a measured bus time below 1 ms for all nine exchanges. Check `tx_fail` in
+`$S` and measure command and reply intervals for every ID with a CAN FD analyzer. Successful
+enqueueing alone does not establish a 1 kHz rate at the motors.
 
 ## Build and flash
 

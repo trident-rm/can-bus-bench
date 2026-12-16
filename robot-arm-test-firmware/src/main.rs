@@ -10,18 +10,20 @@
 #![forbid(unsafe_code)]
 
 mod console;
+mod schedule;
 
 use can_bus_core::telemetry::TextBuf;
-use can_bus_core::{App, Bus, ControlMode, FrameQueue, Model, SlotConfig, to_classic, to_fd};
+use can_bus_core::{App, Bus, ControlMode, Model, SlotConfig, to_classic, to_fd};
 use dm_mc02::{FdCanRx, FdCanTx, Received, Usb};
 use embassy_executor::Spawner;
 use embassy_stm32::pac;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::pipe::Pipe;
-use embassy_time::{Duration, Instant, Ticker};
+use embassy_time::{Duration, Instant, Ticker, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, ControlChanged, Receiver, Sender, State};
 use embassy_usb::{Builder, UsbDevice};
+use schedule::Schedule;
 use static_cell::StaticCell;
 
 const USB_PACKET: usize = 64;
@@ -65,7 +67,7 @@ const fn joint(model: Model, can_id: u16, kp: f32, kd: f32) -> Joint {
     }
 }
 
-const JOINTS: [Joint; 9] = [
+const JOINTS: [Joint; schedule::JOINT_COUNT] = [
     joint(Model::Dm6248P, 1, 50.0, 2.0),
     joint(Model::Dm6248P, 2, 50.0, 2.0),
     joint(Model::Dm6248P, 3, 50.0, 2.0),
@@ -213,7 +215,7 @@ async fn main(spawner: Spawner) {
     let console = CONSOLE.init(TextBuf::new());
     let telemetry = TELEMETRY.init(TextBuf::new());
     let position = POSITION.init(TextBuf::new());
-    let mut queue = FrameQueue::new();
+    let mut schedule = Schedule::new();
     send_notice(format_args!(
         "ready: 9-joint arm on CAN2 FD, MIT position, IDs 1-9. Send START; a command is needed every 3 s."
     ));
@@ -251,7 +253,15 @@ async fn main(spawner: Spawner) {
             }
         }
 
-        service_can2(app, &mut can2_tx, &can2_rx, now_us, dt_us, &mut queue);
+        service_can2(
+            app,
+            &mut can2_tx,
+            &can2_rx,
+            tick_start,
+            dt_us,
+            &mut schedule,
+        )
+        .await;
 
         if now_us.saturating_sub(last_telemetry_us) >= TELEMETRY_MS * 1000 {
             last_telemetry_us = now_us;
@@ -304,13 +314,13 @@ fn load_joints(app: &mut App<32>, now_us: u64) -> Result<(), can_bus_core::Confi
     Ok(())
 }
 
-fn service_can2(
+async fn service_can2(
     app: &mut App<32>,
     tx: &mut FdCanTx,
     rx: &FdCanRx,
-    now_us: u64,
+    tick_start: Instant,
     dt_us: u32,
-    queue: &mut FrameQueue,
+    schedule: &mut Schedule,
 ) {
     for (received, at) in rx.receive_batch() {
         let at = at.as_micros();
@@ -325,17 +335,23 @@ fn service_can2(
             }
         }
     }
-    let work_start = Instant::now();
-    app.step(now_us, dt_us, queue);
-    for frame in queue.as_slice() {
-        let accepted = match to_fd(frame) {
-            Some(frame) => tx.try_write_fd(frame),
-            None => false,
-        };
-        app.note_tx(accepted);
+    let start = Instant::now();
+    schedule.begin_tick(app, tick_start.as_micros(), dt_us);
+    let mut work_us = start.elapsed().as_micros();
+    for offset in schedule::BATCH_OFFSETS_US {
+        if !schedule.pending() {
+            break;
+        }
+        if offset != 0 {
+            Timer::at(tick_start + Duration::from_micros(offset)).await;
+        }
+        let start = Instant::now();
+        schedule.send_batch(app, offset == 0, |frame| {
+            to_fd(frame).is_some_and(|frame| tx.try_write_fd(frame))
+        });
+        work_us += start.elapsed().as_micros();
     }
-    let work_us = work_start.elapsed().as_micros().min(u64::from(u32::MAX)) as u32;
-    app.note_work(dt_us, work_us);
+    app.note_work(dt_us, work_us.min(u64::from(u32::MAX)) as u32);
 }
 
 /// One sample of joint angles: `$P,<seq>,<t_ms>,<count>,<target0>,<angle0>,...` in radians.

@@ -623,3 +623,29 @@ fn feedback_timeout_disables_instead_of_retrying_enable() {
         &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFD]
     );
 }
+
+#[test]
+fn split_step_separates_damiao_startup_from_mit_commands() {
+    let mut app = App::<32>::new(0, Bus::Can2);
+    let mut config = SlotConfig::new(Model::Dm6248P, ControlMode::Mit, 1);
+    config.master_id = 1;
+    app.add_motor(config, 0).unwrap();
+    app.receive(&dm_reply(1), 100_000);
+    app.start(100_000).unwrap();
+
+    let mut queue = FrameQueue::new();
+    let split = app.step_split(100_000, 2_000, &mut queue);
+    let (startup, commands) = queue.as_slice().split_at(split);
+    assert_eq!(startup.len(), 2);
+    assert_eq!(
+        startup[0].data(),
+        &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB]
+    );
+    assert_eq!(
+        startup[1].data(),
+        &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC]
+    );
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].id(), 1);
+    assert_eq!(app.step_split(102_000, 2_000, &mut queue), 0);
+}

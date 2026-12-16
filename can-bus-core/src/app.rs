@@ -536,6 +536,11 @@ impl<const SLOTS: usize> App<SLOTS> {
     }
 
     pub fn step(&mut self, now_us: u64, dt_us: u32, queue: &mut FrameQueue) {
+        self.step_split(now_us, dt_us, queue);
+    }
+
+    /// Returns the number of leading clear, enable or disable frames in the queue.
+    pub fn step_split(&mut self, now_us: u64, dt_us: u32, queue: &mut FrameQueue) -> usize {
         queue.clear();
         let dt_s = (dt_us as f32 / 1_000_000.0).clamp(0.0001, 0.01);
 
@@ -570,6 +575,7 @@ impl<const SLOTS: usize> App<SLOTS> {
             }
         }
 
+        let special = queue.as_slice().len();
         if !self.running {
             if now_us >= self.zero_until_us {
                 self.zero_until_us = u64::MAX;
@@ -584,7 +590,7 @@ impl<const SLOTS: usize> App<SLOTS> {
                     Self::send_zeros(&self.slots[..self.count], queue);
                 }
             }
-            return;
+            return special;
         }
 
         let mut groups = [SharedGroup::new(); MAX_GROUPS];
@@ -632,6 +638,7 @@ impl<const SLOTS: usize> App<SLOTS> {
                 queue.push(group.frame());
             }
         }
+        special
     }
 
     fn send_zeros<const N: usize>(slots: &[Option<Slot>], queue: &mut FrameBuffer<N>) {
