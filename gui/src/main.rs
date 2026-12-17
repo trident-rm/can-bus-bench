@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod diagnostics;
 mod model;
 mod serial;
 mod theme;
@@ -15,6 +16,7 @@ use can_bus_core::catalog::{ControlMode, Family, Model};
 use can_bus_core::protocol::custom::{CustomSpec, Endian, FieldKind, FieldType, Quantity};
 use can_bus_core::{Bus, BusMask};
 use config::{Action, Config};
+use diagnostics::{Diagnostics, Level, Source};
 use eframe::egui::{self, RichText};
 use egui_plot::{Legend, Line, LineStyle, Plot};
 use model::{
@@ -23,7 +25,6 @@ use model::{
     field_kind_label, field_type_label, next_id, quantity_label,
 };
 use serial::{LinkEvent, SerialLink, board_port, is_arm_port, list_ports};
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -51,7 +52,6 @@ struct ArmState {
     position: Option<PositionSample>,
     last_position: Option<Instant>,
     history: ArmHistory,
-    mismatch_warned: bool,
 }
 
 impl ArmState {
@@ -62,7 +62,6 @@ impl ArmState {
             position: None,
             last_position: None,
             history: ArmHistory::new(ARM_MODELS.len()),
-            mismatch_warned: false,
         }
     }
 }
@@ -88,7 +87,7 @@ struct BusState {
     history: History,
     config_dirty: bool,
     confirmed_version: Option<u32>,
-    mismatch_warned: bool,
+    confirmed_motors: Vec<(u16, Model)>,
 }
 
 impl BusState {
@@ -105,7 +104,7 @@ impl BusState {
             history: History::default(),
             config_dirty,
             confirmed_version: None,
-            mismatch_warned: false,
+            confirmed_motors: Vec::new(),
         }
     }
 }
@@ -117,7 +116,7 @@ struct GuiApp {
     status: String,
     theme: egui::ThemePreference,
     log_open: bool,
-    logs: VecDeque<String>,
+    diagnostics: Diagnostics,
     buses: [BusState; 3],
     enabled: BusMask,
     view_bus: Bus,
@@ -130,7 +129,6 @@ struct GuiApp {
     show_motors: bool,
     custom: Option<CustomEditor>,
     profile_name: String,
-    started_at: Instant,
     last_heartbeat: Instant,
     arm: ArmState,
     arm_mode: bool,
@@ -158,7 +156,7 @@ impl GuiApp {
             status: "disconnected".into(),
             theme: egui::ThemePreference::System,
             log_open: true,
-            logs: VecDeque::new(),
+            diagnostics: Diagnostics::new(),
             buses: [
                 BusState::new(true),
                 BusState::new(true),
@@ -175,7 +173,6 @@ impl GuiApp {
             show_motors: setup,
             custom: None,
             profile_name: "default".into(),
-            started_at: Instant::now(),
             last_heartbeat: Instant::now(),
             arm: ArmState::new(),
             arm_mode: false,
@@ -269,13 +266,8 @@ impl GuiApp {
         }
     }
 
-    fn log(&mut self, text: impl Into<String>) {
-        let elapsed = self.started_at.elapsed().as_secs_f32();
-        self.logs
-            .push_back(format!("[{elapsed:7.1}] {}", text.into()));
-        while self.logs.len() > 600 {
-            self.logs.pop_front();
-        }
+    fn log(&mut self, text: impl AsRef<str>) {
+        self.diagnostics.log(Level::Info, Source::App, None, text);
     }
 
     fn refresh_ports(&mut self) {
@@ -289,11 +281,17 @@ impl GuiApp {
 
     fn connect(&mut self) {
         if self.port.is_empty() {
-            self.log("no serial port: plug in the board's USB-C data port");
+            self.diagnostics.log(
+                Level::Warn,
+                Source::Link,
+                None,
+                "no serial port: plug in the board's USB-C data port",
+            );
             return;
         }
         match SerialLink::open(&self.port) {
             Ok(link) => {
+                self.diagnostics.reset();
                 self.config = None;
                 self.protocol_version = 2;
                 self.link = Some(link);
@@ -302,9 +300,14 @@ impl GuiApp {
                 self.status = "connected".into();
                 self.csv = None;
                 self.csv_path = None;
-                self.log(format!("opened {}", self.port));
+                self.diagnostics.log(
+                    Level::Info,
+                    Source::Link,
+                    None,
+                    format!("opened {}", self.port),
+                );
                 for state in &mut self.buses {
-                    state.mismatch_warned = false;
+                    state.confirmed_motors.clear();
                     state.confirmed_version = None;
                 }
                 self.send("CAPS");
@@ -323,7 +326,12 @@ impl GuiApp {
             }
             Err(error) => {
                 self.status = "open failed".into();
-                self.log(format!("open failed: {error}"));
+                self.diagnostics.log(
+                    Level::Error,
+                    Source::Link,
+                    None,
+                    format!("open failed: {error}"),
+                );
             }
         }
     }
@@ -334,6 +342,7 @@ impl GuiApp {
             self.send("STOP");
         }
         self.link = None;
+        self.diagnostics.reset();
         for state in &mut self.buses {
             state.running = false;
             state.confirmed_version = None;
@@ -341,7 +350,8 @@ impl GuiApp {
         self.status = "disconnected".into();
         self.csv = None;
         self.csv_path = None;
-        self.log("serial port closed");
+        self.diagnostics
+            .log(Level::Info, Source::Link, None, "serial port closed");
     }
 
     fn toggle_connection(&mut self) {
@@ -358,12 +368,17 @@ impl GuiApp {
         }
         let result = self.link.as_ref().map(|link| link.send(line));
         match result {
-            Some(Ok(())) => {}
+            Some(Ok(())) => self.diagnostics.write_result(None),
             Some(Err(error)) => {
                 self.cancel_config("serial write failed");
-                self.log(format!("write failed: {error}"));
+                self.diagnostics.write_result(Some(&error));
             }
-            None => self.log(format!("not connected: {line}")),
+            None => self.diagnostics.log(
+                Level::Warn,
+                Source::Link,
+                None,
+                format!("not connected: {line}"),
+            ),
         }
     }
 
@@ -438,26 +453,26 @@ impl GuiApp {
     fn cancel_config(&mut self, reason: &str) {
         if let Some(config) = self.config.take() {
             for bus in config.enabled.iter() {
-                let state = self.state_mut(bus);
-                state.config_dirty = true;
-                state.confirmed_version = None;
+                self.state_mut(bus).config_dirty = true;
             }
-            let request = if config.start {
-                "START"
-            } else {
-                "configuration"
-            };
-            self.log(format!("{request} cancelled: {reason}"));
+            self.diagnostics
+                .cancelled(config.start, config.diagnostic_bus(), reason);
         }
     }
 
     fn request_config(&mut self, start: bool) {
         if self.link.is_none() || self.arm_mode || self.sim {
-            self.log("connect to the bench before applying a configuration");
+            self.diagnostics.log(
+                Level::Warn,
+                Source::Config,
+                None,
+                "connect to the bench before applying a configuration",
+            );
             return;
         }
         if self.enabled == BusMask::NONE {
-            self.log("select at least one bus");
+            self.diagnostics
+                .log(Level::Warn, Source::Config, None, "select at least one bus");
             return;
         }
         if start
@@ -466,7 +481,12 @@ impl GuiApp {
                 .iter()
                 .all(|bus| self.state(bus).motors.is_empty())
         {
-            self.log("add at least one motor on an enabled bus");
+            self.diagnostics.log(
+                Level::Warn,
+                Source::Config,
+                None,
+                "add at least one motor on an enabled bus",
+            );
             return;
         }
         if let Some(config) = &mut self.config {
@@ -479,11 +499,21 @@ impl GuiApp {
         for bus in self.enabled.iter() {
             let state = self.state(bus);
             if state.running {
-                self.log(format!("stop {} first", bus.key()));
+                self.diagnostics.log(
+                    Level::Warn,
+                    Source::Config,
+                    Some(bus),
+                    "Stop before configuring",
+                );
                 return;
             }
             if let Err(error) = model::validate_entries(bus, &state.motors) {
-                self.log(format!("{} configuration rejected: {error}", bus.key()));
+                self.diagnostics.log(
+                    Level::Error,
+                    Source::Config,
+                    Some(bus),
+                    format!("Configuration rejected: {error}"),
+                );
                 return;
             }
             let version = if start && !state.config_dirty {
@@ -492,13 +522,16 @@ impl GuiApp {
                 None
             };
             config.add_bus(bus, &state.motors, version);
+            if version.is_none() {
+                self.diagnostics.reset_motors(bus);
+            }
             config.runtime.extend(self.runtime_lines(bus));
         }
         for bus in self.enabled.iter() {
             let state = self.state_mut(bus);
             state.config_dirty = false;
             state.confirmed_version = None;
-            state.mismatch_warned = false;
+            state.confirmed_motors.clear();
         }
         self.config = Some(config);
     }
@@ -523,6 +556,24 @@ impl GuiApp {
             Ok(None) => {}
             Ok(Some(Action::Send(line))) => self.send(&line),
             Ok(Some(Action::Runtime(lines))) => {
+                for bus in self.enabled.iter() {
+                    let state = &mut self.buses[bus.index()];
+                    if state.confirmed_version.is_none() {
+                        let version = config.versions[bus.index()];
+                        state.confirmed_version = Some(version);
+                        state.confirmed_motors =
+                            state.motors.iter().map(|m| (m.can_id, m.model)).collect();
+                        self.diagnostics.log(
+                            Level::Info,
+                            Source::Config,
+                            Some(bus),
+                            format!(
+                                "Configuration v{version} confirmed ({} motors)",
+                                state.motors.len()
+                            ),
+                        );
+                    }
+                }
                 for line in lines {
                     self.send(&line);
                     if self.config.is_none() {
@@ -531,15 +582,9 @@ impl GuiApp {
                 }
             }
             Ok(Some(action @ (Action::Complete | Action::Start))) => {
-                let versions = config.versions;
                 self.config = None;
-                for bus in self.enabled.iter() {
-                    self.state_mut(bus).confirmed_version = Some(versions[bus.index()]);
-                }
                 if matches!(action, Action::Start) {
                     self.send("START");
-                } else {
-                    self.log("configuration confirmed");
                 }
             }
         }
@@ -572,7 +617,7 @@ impl GuiApp {
                 self.log(format!("logging to {}", path.display()));
                 self.csv_path = Some(path);
             }
-            Err(error) => self.log(format!("CSV open failed: {error}")),
+            Err(error) => self.diagnostics.csv_result(Some(&error.to_string())),
         }
     }
 
@@ -657,18 +702,31 @@ impl GuiApp {
             match event {
                 LinkEvent::Line(line) => self.handle_line(&line),
                 LinkEvent::Closed => {
+                    if !closed {
+                        self.diagnostics.log(
+                            Level::Error,
+                            Source::Link,
+                            None,
+                            "the board closed the serial port",
+                        );
+                    }
                     closed = true;
-                    self.log("the board closed the serial port");
                 }
                 LinkEvent::Error(error) => {
                     closed = true;
-                    self.log(format!("serial error: {error}"));
+                    self.diagnostics.log(
+                        Level::Error,
+                        Source::Link,
+                        None,
+                        format!("serial error: {error}"),
+                    );
                 }
             }
         }
         if closed {
             self.cancel_config("serial port closed");
             self.link = None;
+            self.diagnostics.reset();
             for state in &mut self.buses {
                 state.running = false;
                 state.confirmed_version = None;
@@ -681,9 +739,8 @@ impl GuiApp {
     fn handle_line(&mut self, line: &str) {
         if line.starts_with("$S,") {
             match Sample::parse(line) {
-                Ok(sample) if self.arm_mode => self.on_arm_sample(sample),
                 Ok(sample) => self.on_sample(sample),
-                Err(error) => self.log(format!("bad telemetry: {error}")),
+                Err(error) => self.diagnostics.stream(false, Some(&error)),
             }
             return;
         }
@@ -699,7 +756,7 @@ impl GuiApp {
             }
             match PositionSample::parse(line) {
                 Ok(position) => self.on_arm_position(position),
-                Err(error) => self.log(format!("bad position telemetry: {error}")),
+                Err(error) => self.diagnostics.stream(true, Some(&error)),
             }
             return;
         }
@@ -728,60 +785,52 @@ impl GuiApp {
         if line.starts_with("$R,check,") {
             return;
         }
-        self.log(line);
+        self.diagnostics.board(line, self.arm_mode);
     }
 
     fn on_sample(&mut self, sample: Sample) {
         let bus = sample.bus;
+        self.diagnostics.stream(false, None);
+        let state = &self.buses[bus.index()];
+        let (version, motors) = if self.arm_mode {
+            (None, Some(ARM_MODELS.as_slice()))
+        } else {
+            (
+                state.confirmed_version,
+                state
+                    .confirmed_version
+                    .map(|_| state.confirmed_motors.as_slice()),
+            )
+        };
+        self.diagnostics.sample(&sample, version, motors);
         if self.csv.is_none() && !self.sim {
             self.open_csv();
         }
-        let csv_error = self.csv.as_mut().and_then(|csv| csv.write(&sample).err());
-        if let Some(error) = csv_error {
-            self.log(format!("CSV write failed: {error}"));
-            self.csv = None;
+        if let Some(csv) = &mut self.csv {
+            match csv.write(&sample) {
+                Ok(()) => self.diagnostics.csv_result(None),
+                Err(error) => {
+                    self.diagnostics.csv_result(Some(&error.to_string()));
+                    self.csv = None;
+                }
+            }
         }
-        let state = self.state_mut(bus);
-        state.running = sample.running;
-        let mismatch = state.confirmed_version.is_some()
-            && sample.motors.len() != state.motors.len()
-            && !state.mismatch_warned;
-        let reported = sample.motors.len();
-        let configured = state.motors.len();
-        let key = bus.key();
-        state.history.push(&sample);
-        state.latest = Some(sample);
-        state.last_sample = Some(Instant::now());
-        if mismatch {
-            self.state_mut(bus).mismatch_warned = true;
-            self.log(format!(
-                "{key}: firmware reports {reported} motor(s), the list has {configured}; apply the motor list again"
-            ));
+        if self.arm_mode {
+            self.arm.latest = Some(sample);
+            self.arm.last_sample = Some(Instant::now());
+        } else {
+            let state = self.state_mut(bus);
+            state.running = sample.running;
+            state.history.push(&sample);
+            state.latest = Some(sample);
+            state.last_sample = Some(Instant::now());
         }
-    }
-
-    fn on_arm_sample(&mut self, sample: Sample) {
-        if sample.count != ARM_MODELS.len() && !self.arm.mismatch_warned {
-            self.arm.mismatch_warned = true;
-            self.log(format!(
-                "arm firmware reports {} motor(s); the arm window expects {}",
-                sample.count,
-                ARM_MODELS.len()
-            ));
-        }
-        if self.csv.is_none() && !self.sim {
-            self.open_csv();
-        }
-        let csv_error = self.csv.as_mut().and_then(|csv| csv.write(&sample).err());
-        if let Some(error) = csv_error {
-            self.log(format!("CSV write failed: {error}"));
-            self.csv = None;
-        }
-        self.arm.latest = Some(sample);
-        self.arm.last_sample = Some(Instant::now());
     }
 
     fn on_arm_position(&mut self, position: PositionSample) {
+        self.diagnostics.stream(true, None);
+        self.diagnostics
+            .position_count(position.angles.len(), ARM_MODELS.len());
         self.arm.history.push(&position);
         self.arm.position = Some(position);
         self.arm.last_position = Some(Instant::now());
@@ -790,7 +839,8 @@ impl GuiApp {
     fn save_profile(&mut self) {
         let name = safe_name(&self.profile_name);
         if name.is_empty() {
-            self.log("profile name is empty");
+            self.diagnostics
+                .log(Level::Warn, Source::Config, None, "profile name is empty");
             return;
         }
         let snapshots: Vec<BusSnapshot<'_>> = Bus::ALL
@@ -810,7 +860,12 @@ impl GuiApp {
         let profile = Profile::capture(&snapshots);
         let path = PathBuf::from("profiles").join(format!("{name}.json"));
         if let Err(error) = std::fs::create_dir_all("profiles") {
-            self.log(format!("profile directory failed: {error}"));
+            self.diagnostics.log(
+                Level::Error,
+                Source::Config,
+                None,
+                format!("profile directory failed: {error}"),
+            );
             return;
         }
         match serde_json::to_string_pretty(&profile)
@@ -818,7 +873,12 @@ impl GuiApp {
             .and_then(|text| std::fs::write(&path, text).map_err(|error| error.to_string()))
         {
             Ok(()) => self.log(format!("saved {}", path.display())),
-            Err(error) => self.log(format!("save failed: {error}")),
+            Err(error) => self.diagnostics.log(
+                Level::Error,
+                Source::Config,
+                None,
+                format!("save failed: {error}"),
+            ),
         }
     }
 
@@ -861,7 +921,7 @@ impl GuiApp {
                         state.history.clear();
                         state.history.resize(state.motors.len());
                         state.config_dirty = true;
-                        state.mismatch_warned = false;
+                        state.confirmed_motors.clear();
                         if bus.enabled {
                             enabled.set(bus.bus, true);
                         }
@@ -875,9 +935,19 @@ impl GuiApp {
                     self.setup_bus = self.view_bus;
                     self.log(format!("loaded {} ({} motor(s))", path.display(), total));
                 }
-                Err(error) => self.log(format!("load failed: {error}")),
+                Err(error) => self.diagnostics.log(
+                    Level::Error,
+                    Source::Config,
+                    None,
+                    format!("load failed: {error}"),
+                ),
             },
-            Err(error) => self.log(format!("load failed: {error}")),
+            Err(error) => self.diagnostics.log(
+                Level::Error,
+                Source::Config,
+                None,
+                format!("load failed: {error}"),
+            ),
         }
     }
 
@@ -1255,11 +1325,12 @@ impl GuiApp {
                                     ui.label(text(format!("{:.2}", motor.torque)));
                                     ui.label(text(format!("{:.2}", motor.current)));
                                     ui.label(text(format!("{}", motor.temp)));
-                                    let age = if sample.running && motor.age != u16::MAX {
-                                        format!("{}", motor.age)
-                                    } else {
-                                        "--".into()
-                                    };
+                                    let age =
+                                        if index < sample.motors.len() && motor.age != u16::MAX {
+                                            format!("{}", motor.age)
+                                        } else {
+                                            "--".into()
+                                        };
                                     let age_color = if motor.age > 50 {
                                         palette.warning
                                     } else {
@@ -1454,11 +1525,12 @@ impl GuiApp {
                                     ui.label(text(format!("{error:+.1}")));
                                     ui.label(text(format!("{:.2}", motor.current)));
                                     ui.label(text(format!("{}", motor.temp)));
-                                    let age = if sample.running && motor.age != u16::MAX {
-                                        format!("{}", motor.age)
-                                    } else {
-                                        "--".into()
-                                    };
+                                    let age =
+                                        if index < sample.motors.len() && motor.age != u16::MAX {
+                                            format!("{}", motor.age)
+                                        } else {
+                                            "--".into()
+                                        };
                                     let age_color = if motor.age > 50 {
                                         palette.warning
                                     } else {
@@ -1483,16 +1555,6 @@ impl GuiApp {
         });
     }
 
-    fn log_ui(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                for line in &self.logs {
-                    ui.monospace(line);
-                }
-            });
-    }
-
     fn log_panel_ui(&mut self, ui: &mut egui::Ui, expanded: bool) -> bool {
         let palette = theme::Palette::of(ui.visuals());
         let mut toggled = false;
@@ -1504,10 +1566,13 @@ impl GuiApp {
                 toggled = true;
             }
             ui.label(
-                RichText::new("Board messages")
+                RichText::new("Diagnostics")
                     .strong()
                     .color(palette.primary_text),
             );
+            if expanded {
+                self.diagnostics.controls(ui);
+            }
             if let Some(path) = &self.csv_path {
                 let text = format!("CSV: {}", path.display());
                 ui.add(
@@ -1523,7 +1588,7 @@ impl GuiApp {
         });
         if expanded {
             ui.separator();
-            self.log_ui(ui);
+            self.diagnostics.show(ui, &palette);
         }
         toggled
     }
@@ -1623,19 +1688,24 @@ impl GuiApp {
                     if let Some(preferred) = preferred
                         && preferred != model
                     {
-                        self.log(format!(
-                            "{}: {} has no free CAN ID; added {} instead",
-                            bus.key(),
-                            preferred.info().key,
-                            model.info().key
-                        ));
+                        self.diagnostics.log(
+                            Level::Warn,
+                            Source::Config,
+                            Some(bus),
+                            format!(
+                                "{} has no free CAN ID; added {} instead",
+                                preferred.info().key,
+                                model.info().key
+                            ),
+                        );
                     }
                 }
-                None => self.log(format!(
-                    "{}: already holds {} motors",
-                    bus.key(),
-                    bus.slots()
-                )),
+                None => self.diagnostics.log(
+                    Level::Warn,
+                    Source::Config,
+                    Some(bus),
+                    format!("Already holds {} motors", bus.slots()),
+                ),
             }
         }
         if duplicate && let Some(index) = self.state(bus).selected {
@@ -1648,11 +1718,12 @@ impl GuiApp {
                     state.selected = Some(state.motors.len() - 1);
                     state.config_dirty = true;
                 } else {
-                    self.log(format!(
-                        "{}: no free CAN ID for {}",
-                        bus.key(),
-                        copy.model.info().key
-                    ));
+                    self.diagnostics.log(
+                        Level::Warn,
+                        Source::Config,
+                        Some(bus),
+                        format!("No free CAN ID for {}", copy.model.info().key),
+                    );
                 }
             }
         }
@@ -1997,6 +2068,14 @@ impl eframe::App for GuiApp {
         let ctx = ui.ctx().clone();
         self.simulate();
         self.poll_serial();
+        if self.link.is_some() {
+            let buses = if self.arm_mode {
+                BusMask::only(Bus::Can2)
+            } else {
+                self.enabled
+            };
+            self.diagnostics.watch(buses, Instant::now());
+        }
         self.heartbeat();
         if self.arm_mode {
             self.cancel_config("arm monitor connected");
@@ -2316,6 +2395,21 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_timeout_preserves_diagnostics_but_requires_reconfiguration() {
+        let mut app = GuiApp::with_ports(Vec::new(), false, true);
+        app.config = Some(Config::new(app.enabled, true, Instant::now()));
+        let state = app.state_mut(Bus::Can1);
+        state.confirmed_version = Some(12);
+        state.confirmed_motors = vec![(5, Model::Gm6020)];
+        app.cancel_config("motor feedback check timed out");
+        let state = app.state(Bus::Can1);
+        assert_eq!(state.confirmed_version, Some(12));
+        assert_eq!(state.confirmed_motors, [(5, Model::Gm6020)]);
+        assert!(state.config_dirty);
+        assert!(app.config.is_none());
+    }
 
     #[test]
     fn closing_the_port_in_the_same_batch_as_ready_cancels_start() {

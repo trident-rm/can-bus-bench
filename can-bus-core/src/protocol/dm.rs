@@ -10,6 +10,19 @@ use crate::catalog::{Command, ControlMode, Model};
 use crate::slots::SlotConfig;
 use can_frame::{Frame, Use};
 
+pub fn fault_name(state: u8) -> Option<&'static str> {
+    match state {
+        0x8 => Some("overvoltage"),
+        0x9 => Some("undervoltage"),
+        0xA => Some("overcurrent"),
+        0xB => Some("MOSFET overtemperature"),
+        0xC => Some("winding overtemperature"),
+        0xD => Some("communication loss"),
+        0xE => Some("overload"),
+        _ => None,
+    }
+}
+
 const MIT_KP_MAX: f32 = 500.0;
 const MIT_KD_MAX: f32 = 5.0;
 

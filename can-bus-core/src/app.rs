@@ -750,7 +750,7 @@ impl<const SLOTS: usize> App<SLOTS> {
             let current_a = feedback.map_or(0.0, |feedback| feedback.current_a);
             let torque_nm = feedback.map_or(0.0, |feedback| feedback.torque_nm);
             let temperature_c = feedback.map_or(0, |feedback| feedback.temperature_c);
-            let age_ms = if self.running { slot.age_ms(now_us) } else { 0 };
+            let age_ms = slot.age_ms(now_us);
             let state = feedback.map_or(0, |feedback| feedback.state);
             write!(
                 out,

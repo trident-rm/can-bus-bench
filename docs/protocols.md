@@ -56,6 +56,12 @@ Special frames, on the mode's command ID, are `FF FF FF FF FF FF FF tail`:
 | 0xFE | set zero |
 | 0xFB | clear faults |
 
+For the standard DAMIAO feedback layout, the GUI interprets states 0 and 1 as disabled and
+enabled. Fault codes are 0x8 overvoltage, 0x9 undervoltage, 0xA overcurrent, 0xB MOSFET
+overtemperature, 0xC winding overtemperature, 0xD communication loss and 0xE overload.
+See the [DM-J4310-2EC manual](https://docs.openarm.dev/assets/files/dm4310-5d089e0b013d8e2fc203c5b670008a66.pdf#page=4).
+The experimental one-to-four layout does not provide these codes.
+
 The firmware sends clear-faults then enable on START, and disable on STOP. A motor powers on
 disabled.
 
@@ -177,7 +183,7 @@ slot order. A parser may also accept the older 24-field form and treat it as CAN
 | current | A |
 | torque | Nm |
 | temp | °C |
-| age | ms, 65535 for never |
+| age | ms since the last reply, including while stopped. 65535 means never received or saturated |
 | loss | per mille |
 | accuracy | per mille |
 | mae | rpm |

@@ -30,6 +30,7 @@ pub enum Action {
 
 pub struct Config {
     pub enabled: BusMask,
+    unready_bus: Option<Bus>,
     pub versions: [u32; 3],
     pub start: bool,
     pub runtime: VecDeque<String>,
@@ -45,6 +46,7 @@ impl Config {
     pub fn new(enabled: BusMask, start: bool, now: Instant) -> Self {
         Self {
             enabled,
+            unready_bus: None,
             versions: [0; 3],
             start,
             runtime: VecDeque::new(),
@@ -75,6 +77,13 @@ impl Config {
         }
         self.commands
             .push_back((format!("{prefix}CFG END"), Reply::End(bus)));
+    }
+
+    pub fn diagnostic_bus(&self) -> Option<Bus> {
+        match self.commands.front() {
+            Some((_, Reply::Clear(bus) | Reply::Add(bus, ..) | Reply::End(bus))) => Some(*bus),
+            None => self.unready_bus,
+        }
     }
 
     pub fn label(&self) -> &'static str {
@@ -110,6 +119,7 @@ impl Config {
                 Ok(Some(Action::Send(self.commands[0].0.clone())))
             }
             Phase::Runtime => {
+                self.unready_bus = None;
                 let count = self.runtime.len().min(8);
                 let lines = self.runtime.drain(..count).collect();
                 if self.runtime.is_empty() {
@@ -155,15 +165,22 @@ impl Config {
                 return Err("enabled buses changed");
             }
             let mut ready = true;
+            self.unready_bus = None;
             for bus in self.enabled.iter() {
-                if fields.next().and_then(|v| v.parse().ok()) != Some(self.versions[bus.index()])
-                    || fields.next().and_then(|v| v.parse().ok()) != Some(self.counts[bus.index()])
-                {
-                    return Err("firmware configuration changed before START");
+                if fields.next().and_then(|v| v.parse().ok()) != Some(self.versions[bus.index()]) {
+                    self.unready_bus = Some(bus);
+                    return Err("configuration version changed before START");
+                }
+                if fields.next().and_then(|v| v.parse().ok()) != Some(self.counts[bus.index()]) {
+                    self.unready_bus = Some(bus);
+                    return Err("motor count changed before START");
                 }
                 match fields.next() {
                     Some("1") => {}
-                    Some("0") => ready = false,
+                    Some("0") => {
+                        ready = false;
+                        self.unready_bus.get_or_insert(bus);
+                    }
                     _ => return Err("invalid feedback check"),
                 }
             }
@@ -196,25 +213,30 @@ impl Config {
             .and_then(|v| v.parse::<u32>().ok())
             .ok_or("invalid configuration reply")?;
         let extra = fields.next();
+        if self.diagnostic_bus() != Some(bus) {
+            return Err("unexpected configuration bus");
+        }
         let version = &mut self.versions[bus.index()];
         match self.commands[0].1 {
-            Reply::Clear(expected) if bus == expected && kind == Some("cfg") && extra.is_none() => {
-                *version = value;
-            }
-            Reply::Add(expected, slot, key)
-                if bus == expected
-                    && kind == Some("add")
-                    && value as usize == slot
-                    && extra == Some(key) =>
-            {
+            Reply::Clear(_) if kind == Some("cfg") && extra.is_none() => *version = value,
+            Reply::Add(_, slot, key) if kind == Some("add") => {
+                if value as usize != slot {
+                    return Err("configuration slot mismatch");
+                }
+                if extra != Some(key) {
+                    return Err("motor model mismatch");
+                }
                 *version = version.wrapping_add(1);
             }
-            Reply::End(expected)
-                if bus == expected
-                    && kind == Some("cfg")
-                    && value == *version
-                    && extra.and_then(|v| v.parse().ok()) == Some(self.counts[bus.index()]) => {}
-            _ => return Err("configuration bus, slot, model, version or count mismatch"),
+            Reply::End(_) if kind == Some("cfg") => {
+                if value != *version {
+                    return Err("configuration version mismatch");
+                }
+                if extra.and_then(|v| v.parse().ok()) != Some(self.counts[bus.index()]) {
+                    return Err("configured motor count mismatch");
+                }
+            }
+            _ => return Err("unexpected configuration reply"),
         }
         if fields.next().is_some() {
             return Err("unexpected configuration fields");

@@ -155,6 +155,12 @@ button.
    `profiles/`.
 7. A test that runs while connected writes `logs/can-bus_<epoch>.csv`, one row per telemetry line.
 
+Both firmware images share the GUI's `Diagnostics` panel. It keeps the latest 600 messages with
+elapsed timestamps. Filter by level or bus and choose `Export log` to save the visible entries
+under `logs/`. Persistent telemetry faults are logged on change and recovery. A bus without
+telemetry for 1 s raises a link error. Motor feedback warnings use 20 ms while running and
+200 ms while stopped. Update the board firmware to see feedback age while stopped.
+
 The GUI requires bench firmware with `CHECK` support. It verifies configuration replies before
 sending `START` and waits up to 5 s for all enabled buses to be ready. A failed configuration,
 timeout or disconnect cancels the request. Press `START` again after resolving the issue.

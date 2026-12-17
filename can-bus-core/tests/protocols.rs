@@ -649,3 +649,28 @@ fn split_step_separates_damiao_startup_from_mit_commands() {
     assert_eq!(commands[0].id(), 1);
     assert_eq!(app.step_split(102_000, 2_000, &mut queue), 0);
 }
+
+#[test]
+fn stopped_telemetry_keeps_motor_age_and_damiao_fault_state() {
+    let mut app = App::<32>::new(0, Bus::Can2);
+    let mut config = SlotConfig::new(Model::Dm4310, ControlMode::Mit, 1);
+    config.master_id = 2;
+    app.add_motor(config, 0).unwrap();
+    let frame = Frame::from_array(2, [0xB1, 0x7F, 0xFF, 0x80, 8, 0, 90, 30]);
+    let mut out = can_bus_core::telemetry::TextBuf::<512>::new();
+    for (time, age, state) in [(0, "65535", "0"), (6_000, "5", "11"), (302_000, "301", "0")] {
+        if time == 6_000 {
+            assert!(app.receive(&frame, 1_000));
+        }
+        out.clear();
+        app.write_telemetry(time, 0, 0, 0, 0, false, false, false, &mut out)
+            .unwrap();
+        let fields: Vec<_> = out.as_str().unwrap().split(',').collect();
+        assert_eq!(fields[31], age);
+        assert_eq!(fields[35], state);
+    }
+    assert_eq!(
+        can_bus_core::protocol::dm::fault_name(0xB),
+        Some("MOSFET overtemperature")
+    );
+}
