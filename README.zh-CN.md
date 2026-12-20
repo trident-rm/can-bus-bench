@@ -4,11 +4,15 @@
 
 本测试台用于测试三路 CAN 总线（CAN1 经典 CAN，CAN2/CAN3 CAN FD）挂载多台电机时的实时总线负载。
 
-主控板为达妙科技（DAMIAO）设计的 DM-MC-02。
+通过 Rust 编写的图形界面（can-bus-bench），用户可根据实际需求配置待测试的can总线电机型号及id，并实时显示总线负载、丢包率和转速曲线。
 
-本仓库提供一个 DM-MC-02 示例固件供参考，其中包含 RoboMaster 比赛常用电机的基础 CAN 协议。
+本测试台依赖达妙科技（DAMIAO）设计的主控板 DM-MC-02，板子上的3路can与固件中的can1-3一一对应，分别为标准CAN、CANFD、CANFD。
 
-还提供一个 Rust 编写的图形界面，用于配置总线上的电机，并实时显示总线负载、丢包率和转速曲线。
+仓库中firmware文件夹提供一个 DM-MC-02 示例固件供参考，内置Robomaster比赛常用电机的 CAN/CANFD 协议。（更新时间：2026年11月28日，实际使用时请再次核查。）
+
+robot-arm-test-firmware为辅助过岗龙战队重装机械臂的9电机can通讯测试的专用固件，正常使用时可忽略。
+
+
 
 - 固件：Rust + Embassy，`thumbv7em-none-eabihf`，STM32H723VGTx。
 - GUI：Rust + eframe/egui + serialport，Windows、Linux 和 macOS 共用一个二进制。
@@ -97,7 +101,7 @@ probe-rs reset --chip STM32H723VGTx
 | Linux | `can-bus-gui-<version>-linux-amd64.deb` | `sudo apt install ./can-bus-gui-*.deb`；串口被拒时把用户加入 `dialout` 组 |
 
 程序会按开发板的 USB 标识（`0xC0DE:0xCAFE`）自动选择端口并在启动时连接；如果板子是后插的，
-点 `Refresh` 再点 `Connect`。包未做代码签名，首次运行可能被 SmartScreen 或 Gatekeeper 拦截，
+请点 `Refresh` 再点 `Connect`。包未做代码签名，首次运行可能被 SmartScreen 或 Gatekeeper 拦截，
 处理方式见压缩包内的 `USAGE.txt`。
 
 ## 从源码运行 GUI
@@ -164,7 +168,6 @@ cargo clippy --release -- -D warnings
 cargo build --release
 ```
 
-CI 在 Windows、Linux 和 macOS 上运行主机检查，并在 Linux 上构建固件。本项目已在 macOS 上完成
-构建并通过主机测试。
+CI 在 Windows、Linux 和 macOS 上运行主机检查，并在 Linux 上构建固件。本项目已在 macOS 上完成构建并通过主机测试。
 
 

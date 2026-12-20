@@ -2,19 +2,21 @@
 
 English version | [中文版](README.zh-CN.md)
 
+This bench measures real-time CAN bus load with multiple motors connected across three buses.
 
-This bench tests the realtime CAN load with multiple motors across three buses: classic CAN on CAN1
-and CAN FD on CAN2/CAN3.
+The Rust GUI (`can-bus-bench`) lets you select motor models and set CAN IDs for each bus. It
+displays bus load, packet loss, and motor speed curves in real time.
 
-The main controller is DM-MC-board02 designed by Damiao Technology.
+The bench uses DAMIAO’s DM-MC-02 controller board. Its three CAN ports map directly to CAN1,
+CAN2, and CAN3 in the firmware. CAN1 uses classic CAN, and CAN2 and CAN3 use CAN FD.
 
-This repo provides an example DM-MC-02 firmware for your reference, which include some basic can protocols of motors used for RoboMaster competition.
+The `firmware/` directory contains example firmware for the DM-MC-02. It implements CAN and CAN FD
+protocols for motors commonly used in RoboMaster competitions. The protocol implementations were
+last updated on November 28, 2026. Check them against your motor documentation before use.
 
-It also provides a Rust GUI that configures
-the motors on its bus and shows the bus load, loss rate and speed curves live.
-
-
-
+The `robot-arm-test-firmware/` directory contains dedicated firmware for testing CAN communication
+with the nine motors on the heavy-duty robotic arm built by Team DragonPass (过岗龙). You can
+skip this directory for general bench testing.
 
 - Firmware: Rust + Embassy, `thumbv7em-none-eabihf`, STM32H723VGTx.
 - GUI: Rust + eframe/egui + serialport, one binary for Windows, Linux and macOS.
@@ -111,7 +113,7 @@ Each GitHub Release carries native packages:
 | Linux | `can-bus-gui-<version>-linux-amd64.deb` | `sudo apt install ./can-bus-gui-*.deb`; add the user to `dialout` if the serial port is denied |
 
 The app looks for the board's USB identity (`0xC0DE:0xCAFE`), selects that port and connects on
-startup. If the board was plugged in later, press `Refresh` and then `Connect`. The first launch may
+startup. If you plug in the board later, please click `Refresh` and then `Connect`. The first launch may
 be blocked by SmartScreen or Gatekeeper because the packages are not code-signed; see `USAGE.txt`
 inside the archive.
 
@@ -183,5 +185,4 @@ cargo clippy --release -- -D warnings
 cargo build --release
 ```
 
-CI runs the host checks on Windows, Linux and macOS, and the firmware build on Linux. The project has
-been built and its host tests run on macOS.
+CI runs the host checks on Windows, Linux and macOS, and the firmware build on Linux. The project has been built on macOS and passed all host tests there.
