@@ -213,7 +213,7 @@ slot order. A parser may also accept the older 24-field form and treat it as CAN
 - The test target is always a speed in output rpm, except a MIT slot with an absolute position
   target: that clears the speed target and sends the slewed angle with the slot's MIT kp/kd and no
   torque feedforward. The GUI sets speed targets; the dedicated
-  [robot-arm-test-firmware/](../robot-arm-test-firmware/) uses fixed open-loop MIT torque with zero gains.
+  [robot-arm-test-firmware/](../robot-arm-test-firmware/) runs a staged MIT speed test with zero position gain, per-model Kd and zero torque feedforward.
 - Current, voltage and torque modes close a speed PID in the firmware; open loop sends each
   motor's own value instead.
 - Speed modes send the target straight to the motor's own speed loop.

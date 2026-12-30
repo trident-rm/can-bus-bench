@@ -179,9 +179,28 @@ impl GuiApp {
             }
             return;
         }
-        if line.trim() == "# arm MIT torque v1" {
-            self.arm.torque_profile = true;
+        if line.starts_with("# arm MIT ") {
+            self.arm.speed_profile = line.trim() == "# arm MIT speed v1";
             return;
+        }
+        if let Some(record) = line.strip_prefix("# test ")
+            && let Some(phase) = record
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix("next="))
+        {
+            self.arm.test_phase = phase.to_owned();
+            self.arm.report = record.trim().to_owned();
+            if let Some(path) = &self.csv_path {
+                use std::io::Write;
+                let result = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(path.with_extension("stages.log"))
+                    .and_then(|mut file| writeln!(file, "{}", record.trim()));
+                if let Err(e) = result {
+                    self.log(format!("Stage log failed: {e}"));
+                }
+            }
         }
         if line.starts_with("$R,pong,") {
             return;

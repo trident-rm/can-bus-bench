@@ -138,6 +138,14 @@ pub fn try_send_line<const N: usize>(line: &mut TextBuf<N>) -> bool {
     line.write_str("\r\n").is_ok() && try_send_bytes(line.as_bytes())
 }
 
+/// Retry a complete diagnostic record on backpressure without growing its buffer.
+pub fn try_send_record(bytes: &[u8]) -> bool {
+    if TO_USB.free_capacity() < bytes.len() + 2 {
+        return false;
+    }
+    TO_USB.try_write(bytes).is_ok() && TO_USB.try_write(b"\r\n").is_ok()
+}
+
 fn try_send_bytes(bytes: &[u8]) -> bool {
     if TO_USB.free_capacity() < bytes.len() {
         return false;

@@ -168,3 +168,20 @@ fn idle_probes_reach_all_joints_and_timeout_preempts_startup() {
     assert_eq!(frames.len(), 8);
     assert!(frames.iter().all(|frame| special(frame) == Some(0xFD)));
 }
+
+#[test]
+fn probe_selection_replaces_pending_queries_and_only_sends_zero_gain() {
+    let mut app = arm();
+    let mut schedule = Schedule::new();
+    schedule.probe(&app, 1, 9);
+    schedule.send_batch(&mut app, true, |_| false);
+    schedule.probe(&app, 7, 7);
+    let mut ids = Vec::new();
+    schedule.send_batch(&mut app, true, |frame| {
+        ids.push(frame.id());
+        assert_eq!(&frame.data()[4..], &[0, 0, 8, 0]);
+        true
+    });
+    assert_eq!(ids, [7]);
+    assert!(!schedule.pending());
+}

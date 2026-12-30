@@ -51,7 +51,7 @@ fn stop_and_firmware_errors_drop_the_pending_request() {
 }
 
 #[test]
-fn arm_start_requires_torque_identity_and_fresh_nine_motor_telemetry() {
+fn arm_start_requires_speed_identity_and_fresh_nine_motor_telemetry() {
     let mut app = GuiApp::with_ports(Vec::new(), false, true);
     app.arm_mode = true;
     let mut sample = crate::model::Sample {
@@ -63,7 +63,19 @@ fn arm_start_requires_torque_identity_and_fresh_nine_motor_telemetry() {
     app.arm.latest = Some(sample);
     app.arm.last_sample = Some(Instant::now());
     assert!(!app.arm.ready());
-    app.handle_line("# arm MIT torque v1");
+    for profile in [
+        "# arm MIT torque v1",
+        "# arm MIT torque v2",
+        "# arm MIT speed v2",
+    ] {
+        app.handle_line(profile);
+        assert!(!app.arm.ready());
+    }
+    app.handle_line("# arm MIT speed v1");
+    assert!(app.arm.ready());
+    app.handle_line("# test t=1 next=Scan(1)");
+    assert!(!app.arm.ready());
+    app.handle_line("# test t=2 next=Idle stop=operator");
     assert!(app.arm.ready());
     app.arm.latest.as_mut().unwrap().motors[8].age = 101;
     assert!(!app.arm.ready());

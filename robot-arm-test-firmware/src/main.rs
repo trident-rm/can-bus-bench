@@ -1,4 +1,4 @@
-//! Fixed nine-axis MIT torque bench on CAN2 FD.
+//! Fixed nine-axis MIT speed bench on CAN2 FD.
 
 #![no_std]
 #![no_main]
@@ -6,6 +6,7 @@
 
 mod console;
 mod schedule;
+mod sequence;
 mod torque;
 
 use can_bus_core::telemetry::TextBuf;
@@ -40,8 +41,9 @@ async fn main(spawner: Spawner) {
     torque::load_joints(app, now_us).expect("the compiled-in joint table is valid");
     let position = POSITION.init(TextBuf::new());
     let mut schedule = Schedule::new();
+    let mut test = sequence::Test::new();
     send_notice(format_args!(
-        "ready: 9-joint arm on CAN2 FD, MIT torque, IDs 1-9. Send START; a command is needed every 3 s."
+        "ready: 9-joint arm on CAN2 FD, MIT speed, IDs 1-9. Send START; a command is needed every 3 s."
     ));
 
     let mut control = ControlLoop::new(CONTROL_HZ);
@@ -50,16 +52,25 @@ async fn main(spawner: Spawner) {
         let (tick_start, dt_us) = control.tick().await;
         let now_us = tick_start.as_micros();
 
-        usb.poll(app, now_us, console::handle_line, App::stop);
+        usb.poll(
+            &mut (&mut *app, &mut test),
+            now_us,
+            console::handle_line,
+            |(app, test), now| test.stop(app, now, 0, "disconnect"),
+        );
 
         for (frame, at) in receive_fd(&can2_rx) {
-            app.receive(&frame, at);
-        }
-        if let Some(reason) = torque::guard(app, now_us) {
-            send_notice(format_args!("stopped: {reason}"));
+            if app.receive(&frame, at) {
+                test.received(frame.id());
+            }
         }
         let start = Instant::now();
-        schedule.begin_tick(app, now_us, dt_us);
+        test.tick(app, &mut schedule, now_us, dt_us);
+        if !test.report.as_bytes().is_empty()
+            && firmware_common::usb::try_send_record(test.report.as_bytes())
+        {
+            test.report.clear();
+        }
         let mut work_us = start.elapsed().as_micros();
         // Use the gap between TX batches for USB formatting. Never await USB
         // capacity or count a second copy of the last CAN reply as new RX.
@@ -71,7 +82,13 @@ async fn main(spawner: Spawner) {
                 Timer::at(tick_start + Duration::from_micros(offset)).await;
             }
             let start = Instant::now();
-            schedule.send_batch(app, offset == 0, |frame| try_write_fd(&mut can2_tx, frame));
+            schedule.send_batch(app, offset == 0, |frame| {
+                let ok = try_write_fd(&mut can2_tx, frame);
+                if ok {
+                    test.sent(frame.id());
+                }
+                ok
+            });
             if offset == 0 {
                 let seq = app.seq;
                 usb.send_telemetry(app, now_us, can2_rx.budget_exhaustions());

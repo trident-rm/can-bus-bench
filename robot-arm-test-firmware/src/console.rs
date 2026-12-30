@@ -1,11 +1,18 @@
-//! USB commands for the fixed torque test.
+//! USB commands for the speed test.
+use crate::sequence::Test;
+use can_bus_core::App;
 use can_bus_core::telemetry::TextBuf;
-use can_bus_core::{App, StartError};
 use core::fmt::Write;
 
 const BUFFER: usize = 2048;
 
-pub fn handle_line(app: &mut App<32>, line: &str, now_us: u64, out: &mut TextBuf<BUFFER>) {
+pub fn handle_line(
+    pair: &mut (&mut App<32>, &mut Test),
+    line: &str,
+    now_us: u64,
+    out: &mut TextBuf<BUFFER>,
+) {
+    let (app, test) = pair;
     out.clear();
     let mut words = line.split_whitespace();
     let Some(command) = words.next() else {
@@ -15,15 +22,20 @@ pub fn handle_line(app: &mut App<32>, line: &str, now_us: u64, out: &mut TextBuf
         help(out);
     } else if command.eq_ignore_ascii_case("PING") {
         app.touch_command(now_us);
+        test.ping(now_us);
         let _ = writeln!(out, "$R,pong,{}", now_us / 1000);
     } else if command.eq_ignore_ascii_case("CAPS") {
         let _ = writeln!(out, "$R,caps,2,1,2,FD,32");
     } else if command.eq_ignore_ascii_case("STATUS") {
         status(app, now_us, out);
     } else if command.eq_ignore_ascii_case("START") {
-        start(app, now_us, out);
+        if words.next().is_none() && test.start(app, now_us) {
+            notice(out, "starting disabled CAN checks");
+        } else {
+            notice(out, "busy or invalid START");
+        }
     } else if command.eq_ignore_ascii_case("STOP") {
-        app.stop(now_us);
+        test.stop(app, now_us, 0, "operator");
         notice(out, "stopped");
     } else {
         notice(out, "unknown command; send HELP");
@@ -34,35 +46,8 @@ fn help(out: &mut TextBuf<BUFFER>) {
     notice(out, "commands: START STOP STATUS CAPS PING HELP");
     notice(
         out,
-        "START runs fixed MIT torque until STOP or a protection trip",
+        "START scans, checks load, enables, then runs 1-9 motors at 10 rpm",
     );
-}
-
-fn start(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
-    if app.running {
-        notice(out, "already running");
-        return;
-    }
-    if app.stopping(now_us) {
-        notice(out, start_error(StartError::Stopping));
-        return;
-    }
-    let missing = app.missing_count(now_us);
-    if missing > 0 {
-        let mut ids = [0u16; 32];
-        let count = app.missing_ids(now_us, &mut ids);
-        notice(out, "no feedback from CAN ID");
-        for id in &ids[..count] {
-            let _ = writeln!(out, "#   {id}");
-        }
-        return;
-    }
-    match app.start_bench(now_us) {
-        Ok(()) => {
-            let _ = writeln!(out, "$R,started,{}", app.count());
-        }
-        Err(error) => notice(out, start_error(error)),
-    }
 }
 
 fn status(app: &App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
@@ -73,7 +58,7 @@ fn status(app: &App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
         u8::from(app.running),
         app.config_version
     );
-    notice(out, "arm MIT torque v1");
+    notice(out, "arm MIT speed v1");
     for index in 0..app.count() {
         let Some(slot) = app.slot(index) else {
             continue;
@@ -93,15 +78,6 @@ fn status(app: &App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
             slot.age_ms(now_us),
             state
         );
-    }
-}
-
-fn start_error(error: StartError) -> &'static str {
-    match error {
-        StartError::Stopping => "stop in progress",
-        StartError::AlreadyRunning => "already running",
-        StartError::NoMotors => "no motors configured",
-        StartError::MissingFeedback => "a joint has not replied yet",
     }
 }
 

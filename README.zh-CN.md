@@ -49,7 +49,7 @@ can-bus-test/
 ├── can-bus-core/             无 std 的协议目录、槽位表、PID、统计、遥测
 ├── firmware-common/          两套固件共用的 DM-MC-02 初始化、计时、USB CDC、CAN FD 和遥测
 ├── firmware/                 DM-MC-02 镜像；USB、CAN 与 1 kHz 循环，不含电机协议
-├── robot-arm-test-firmware/  九关节机械臂专用镜像；CAN2 上的 MIT 力矩控制
+├── robot-arm-test-firmware/  九关节机械臂专用镜像；CAN2 上的 MIT 速度分组测试
 ├── gui/                      eframe/egui 串口控制台
 ├── vendor/                   从 fleet-2027 引入的 crate：can-frame、validate、devices、dm-mc02
 ├── docs/                     协议、自定义描述符、接线

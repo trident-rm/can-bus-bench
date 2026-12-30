@@ -807,6 +807,19 @@ impl<const SLOTS: usize> App<SLOTS> {
         special
     }
 
+    /// Build only passive queries for the fixed MIT bench before enabling.
+    pub fn idle_mit_queries(&self, queue: &mut FrameQueue) {
+        queue.clear();
+        if !self.running
+            && self.slots[..self.count]
+                .iter()
+                .flatten()
+                .all(|s| s.config.output_kind == OutputKind::Mit)
+        {
+            Self::send_zeros(&self.slots[..self.count], queue, None);
+        }
+    }
+
     fn send_zeros<const N: usize>(
         slots: &[Option<Slot>],
         queue: &mut FrameBuffer<N>,

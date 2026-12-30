@@ -69,7 +69,9 @@ impl ArmRates {
 
 struct ArmState {
     rates: ArmRates,
-    torque_profile: bool,
+    speed_profile: bool,
+    test_phase: String,
+    report: String,
     latest: Option<Sample>,
     last_sample: Option<Instant>,
     position: Option<PositionSample>,
@@ -84,14 +86,17 @@ impl ArmState {
     }
 
     fn ready(&self) -> bool {
-        self.torque_profile
+        self.speed_profile
+            && self.test_phase == "Idle"
             && self.fresh()
             && self.latest.as_ref().is_some_and(|s| {
                 s.bus == Bus::Can2
                     && !s.running
                     && s.count == ARM_MODELS.len()
                     && s.motors.len() == ARM_MODELS.len()
-                    && s.motors.iter().all(|m| m.age < 100 && m.state <= 1)
+                    && s.motors
+                        .iter()
+                        .all(|m| m.age < 100 && m.state == 0 && m.actual.abs() <= 1.0)
             })
     }
 
@@ -102,7 +107,9 @@ impl ArmState {
             position: None,
             last_position: None,
             rates: ArmRates::default(),
-            torque_profile: false,
+            speed_profile: false,
+            test_phase: "Idle".into(),
+            report: String::new(),
             history: ArmHistory::new(ARM_MODELS.len()),
         }
     }

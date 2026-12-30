@@ -59,7 +59,7 @@ can-bus-test/
 ├── can-bus-core/             no_std protocol catalogue, slot table, PID, statistics, telemetry
 ├── firmware-common/          shared DM-MC-02 startup, timing, USB CDC, CAN FD and telemetry
 ├── firmware/                 the DM-MC-02 image; USB, CAN and 1 kHz loop, no motor protocol
-├── robot-arm-test-firmware/  fixed nine-joint arm image; MIT torque on CAN2
+├── robot-arm-test-firmware/  fixed nine-joint arm image; MIT speed sequence on CAN2
 ├── gui/                      the eframe/egui serial console
 ├── vendor/                   vendored fleet-2027 crates: can-frame, validate, devices, dm-mc02
 ├── docs/                     protocols, custom descriptor, wiring

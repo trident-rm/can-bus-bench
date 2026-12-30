@@ -6,6 +6,8 @@ mod console;
 #[cfg(test)]
 mod schedule;
 #[cfg(test)]
+mod sequence;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod torque;

@@ -16,6 +16,7 @@ pub struct Schedule {
     next: usize,
     remaining: usize,
     running: bool,
+    probing: bool,
     special_budget: usize,
 }
 
@@ -29,11 +30,35 @@ impl Schedule {
             next: 0,
             remaining: 0,
             running: false,
+            probing: false,
             special_budget: 0,
         }
     }
 
+    /// Disabled motors only. IDs are one-based and contiguous on this bench.
+    pub fn probe(&mut self, app: &App<32>, first: usize, last: usize) {
+        self.special.clear();
+        self.special_index = 0;
+        self.special_budget = 0;
+        self.running = false;
+        self.probing = true;
+        app.idle_mit_queries(&mut self.queue);
+        self.commands.clear();
+        for frame in self.queue.as_slice() {
+            if (first..=last).contains(&usize::from(frame.id())) {
+                self.commands.push(*frame);
+            }
+        }
+        self.remaining = self.commands.as_slice().len();
+        self.next = 0;
+    }
+
     pub fn begin_tick(&mut self, app: &mut App<32>, now_us: u64, dt_us: u32) {
+        // Discard any unsent probes, including on a preflight STOP.
+        if self.probing {
+            self.probing = false;
+            self.remaining = 0;
+        }
         let split = app.step_split(now_us, dt_us, &mut self.queue);
         if self.running != app.running {
             self.running = app.running;

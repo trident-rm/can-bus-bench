@@ -80,20 +80,22 @@ impl GuiApp {
                 }
             });
         });
-        if self.arm.torque_profile {
-            let running = self.arm.latest.as_ref().is_some_and(|s| s.running);
+        if self.arm.speed_profile {
             let state = if !self.arm.fresh() {
                 "Telemetry stale"
-            } else if running {
-                "Enabling / running"
+            } else if self.arm.test_phase != "Idle" {
+                &self.arm.test_phase
             } else if self.arm.ready() {
                 "Ready"
             } else {
-                "Waiting for nine healthy replies"
+                "Waiting for nine stationary, disabled motors"
             };
-            ui.colored_label(palette.warning, format!("{state} | START applies continuous MIT torque to all nine motors until STOP or a trip."));
+            ui.colored_label(palette.warning,format!("{state} | START checks CAN2, enables all nine and runs 1–9 motors at 10 rpm. Auto-stop after about 143 s."));
+            if !self.arm.report.is_empty() {
+                ui.monospace(&self.arm.report);
+            }
         } else {
-            ui.label("Monitor only. Press STATUS to verify torque firmware before START.");
+            ui.label("Monitor only. START requires MIT speed v1 firmware. Press STATUS to identify the board.");
         }
         ui.add_space(4.0);
 
@@ -140,7 +142,7 @@ impl GuiApp {
                     let position = self.arm.position.as_ref();
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         egui::Grid::new("arm_joint_table")
-                            .num_columns(15)
+                            .num_columns(14)
                             .striped(true)
                             .spacing([10.0, 3.0])
                             .show(ui, |ui| {
@@ -150,15 +152,15 @@ impl GuiApp {
                                     "Model",
                                     "MST hex",
                                     "Angle rad",
-                                    "Preset Nm",
+                                    "Target rpm",
                                     "Speed rpm",
                                     "Torque Nm",
                                     "Current A",
                                     "Temp C",
                                     "Age ms",
                                     "Loss %",
-                                    "Acc %",
-                                    "MAE rpm",
+                                    "Error rpm",
+
                                     "State",
                                 ] {
                                     ui.label(
@@ -186,19 +188,7 @@ impl GuiApp {
                                     ui.label(text(model.info().key.to_string()));
                                     ui.label(text(format!("0x{:02X}", can_id + 0x10)));
                                     ui.label(text(format_angle(angle)));
-                                    let preset = match index {
-                                        0..=5 => "5.0",
-                                        6 => "3.5",
-                                        _ => "0.8",
-                                    };
-                                    ui.label(text(
-                                        if self.arm.torque_profile {
-                                            preset
-                                        } else {
-                                            "--"
-                                        }
-                                        .into(),
-                                    ));
+                                    ui.label(text(format!("{:.1}",motor.target)));
                                     ui.label(text(format!("{:.1}", motor.actual)));
                                     ui.label(text(format!("{:.2}", motor.torque)));
                                     ui.label(text(format!("{:.2}", motor.current)));
@@ -221,8 +211,8 @@ impl GuiApp {
                                     } else {
                                         palette.secondary_text
                                     }));
-                                    ui.label(text(format!("{:.0}", motor.accuracy as f32 / 10.0)));
-                                    ui.label(text(format!("{:.1}", motor.mae)));
+                                    ui.label(text(format!("{:+.1}", motor.actual - motor.target)));
+
                                     ui.label(text(format!("{}", motor.state)));
                                     ui.end_row();
                                 }
